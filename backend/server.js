@@ -578,7 +578,7 @@ function placementSuggestions(data, academicYear) {
 
 function currentFeeSummary(data, application) {
   const placement = application.placement
-  const sponsorships = (data.feeAdjustments || []).filter(item => item.admissionId === application.id && item.type === 'Sponsorship' && item.status !== 'Reversed' && (!placement?.academicYear || item.academicYear === placement.academicYear) && (!placement?.term || item.term === placement.term))
+  const sponsorships = (data.feeAdjustments || []).filter(item => item.admissionId === application.id && item.type === 'Sponsorship' && item.status !== 'Reversed')
   const sponsorshipAmount = sponsorships.reduce((total, item) => total + Number(item.amount || 0), 0)
   const balanceImport = (data.feeBalanceImports || []).filter(item => item.admissionId === application.id && Number.isFinite(Number(item.balance))).sort((a, b) => String(b.importedAt).localeCompare(String(a.importedAt)))[0]
   if (balanceImport) {
@@ -1862,7 +1862,7 @@ const server = createServer(async (request, response) => {
           error:
             "Choose a placed learner and enter a valid sponsorship amount.",
         });
-      if ((data.feeAdjustments||[]).some(item=>item.type==='Sponsorship'&&item.status!=='Reversed'&&item.admissionId===learner.id&&item.academicYear===placement.academicYear&&item.term===placement.term)) return send(response,409,{error:`${learner.learnerName} already has an active sponsorship for ${placement.term} ${placement.academicYear}.`})
+      if ((data.feeAdjustments||[]).some(item=>item.type==='Sponsorship'&&item.status!=='Reversed'&&item.admissionId===learner.id)) return send(response,409,{error:`${learner.learnerName} already has an active continuing sponsorship.`})
       const requestItem = {
         id: `sponsorship-${Date.now()}`,
         type: "Sponsorship",
