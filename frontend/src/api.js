@@ -37,6 +37,9 @@ export const setPortalAccountStatus = (id, active) => request(`/api/accounts/${e
 export const updatePortalAccountRole = (id, role, action = 'grant') => request(`/api/accounts/${encodeURIComponent(id)}/roles`, { method: 'PUT', body: JSON.stringify({ role, action }) })
 export const deletePortalAccount = (id) => request(`/api/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' })
 export const getSystemAdminOverview = () => request('/api/system-admin/overview')
+export const getSponsorshipSettings = () => request('/api/finance/sponsorship-settings')
+export const getAdminSponsorshipSettings = () => request('/api/system-admin/sponsorship-settings')
+export const saveAdminSponsorshipSettings = (settings) => request('/api/system-admin/sponsorship-settings', { method:'PUT', body:JSON.stringify(settings) })
 export const getSystemLogs = () => request('/api/system-admin/logs')
 export const getSystemBackupStatus = () => request('/api/system-admin/backup/status')
 export const systemBackupDownloadUrl = () => `${typeof window!=='undefined'&&['localhost','127.0.0.1'].includes(window.location.hostname)?'http://127.0.0.1:8787':''}/api/system-admin/backup/download`

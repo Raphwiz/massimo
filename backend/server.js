@@ -261,6 +261,7 @@ function routeRoles(method, path) {
   if (path === '/api/teacher/dashboard') return ['teacher']
   if (path === '/api/system-admin/go-live') return ['system-admin']
   if (path === '/api/system-admin/website-settings') return ['system-admin']
+  if (path === '/api/system-admin/sponsorship-settings') return ['system-admin']
   if (path === '/api/public/website-settings') return null
   if (path === '/api/accounts' || path.startsWith('/api/accounts/')) return ['system-admin']
   if (path === '/api/parent-portal') return ['system-admin']
@@ -268,7 +269,7 @@ function routeRoles(method, path) {
   if (path.startsWith('/api/finance/approval-requests/')) return ['headteacher']
   // The secretary may confirm a payment only after receiving the school's payment notification.
   // Other finance operations remain restricted to the bursar.
-  if (path === '/api/finance/learners' || path === '/api/finance/receipts' || /^\/api\/finance\/receipts\/[^/]+\/pdf$/.test(path)) return ['bursar', 'secretary']
+  if (path === '/api/finance/learners' || path === '/api/finance/receipts' || path === '/api/finance/sponsorship-settings' || /^\/api\/finance\/receipts\/[^/]+\/pdf$/.test(path)) return ['bursar', 'secretary']
   if (path === '/api/secretary/fee-lookup') return ['secretary']
   if (path === '/api/secretary/boarders/pdf') return ['secretary']
   if (path === '/api/secretary/learner-records' || path === '/api/secretary/learner-records/residency' || /^\/api\/secretary\/learner-records\/[^/]+\/pdf$/.test(path)) return ['secretary']
@@ -1121,6 +1122,9 @@ const server = createServer(async (request, response) => {
       return send(response, 200, { status: 'password updated' })
     }
     if (request.method === 'GET' && url.pathname === '/api/system-admin/overview') return send(response, 200, { accounts: { total: data.accounts.length, active: data.accounts.filter(account => account.active !== false).length, pendingActivation: data.accounts.filter(account => account.activationExpiresAt && Date.parse(account.activationExpiresAt) > Date.now()).length }, integrations: [{ name: 'BlessedTexts SMS', configured: Boolean(process.env.BLESSEDTEXTS_API_KEY && process.env.SMS_SENDER_ID) }, { name: 'School email', configured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER) }], security: { secureCookies: isProduction, allowedOrigins: allowedOrigins.size, twoFactorAuthentication: false } })
+    if (request.method === 'GET' && url.pathname === '/api/finance/sponsorship-settings') return send(response,200,{standardAmount:Number(data.sponsorshipSettings?.standardAmount||2000)})
+    if (request.method === 'GET' && url.pathname === '/api/system-admin/sponsorship-settings') return send(response,200,{standardAmount:Number(data.sponsorshipSettings?.standardAmount||2000)})
+    if (request.method === 'PUT' && url.pathname === '/api/system-admin/sponsorship-settings') { const input=await body(request);const standardAmount=Number(input.standardAmount);if(!Number.isFinite(standardAmount)||standardAmount<=0||standardAmount>100000)return send(response,400,{error:'Enter a sponsorship amount between KES 1 and KES 100,000.'});data.sponsorshipSettings={standardAmount:Math.round(standardAmount),updatedAt:new Date().toISOString(),updatedBy:request.account.name};addAccountAudit(data,'Sponsorship setting updated',request.account,`Standard sponsorship changed to ${money(standardAmount)}`);await saveData(data);return send(response,200,data.sponsorshipSettings) }
     if (request.method === 'GET' && url.pathname === '/api/system-admin/logs') { const accountLogs=(data.accountAudit||[]).map(item=>({ id:`account-${item.id}`, area:'System access', action:item.action||'Account activity', detail:item.detail||item.accountName||'', by:item.by||item.performedBy||'System', createdAt:item.createdAt })); const financeLogs=(data.financeAudit||[]).map(item=>({ id:`finance-${item.id}`, area:'Finance', action:`${item.action||'Updated'} ${item.recordType||'record'}`, detail:item.detail||'', by:item.by||'System', createdAt:item.createdAt })); return send(response,200,[...accountLogs,...financeLogs].sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,300)) }
     if (request.method === 'GET' && url.pathname === '/api/system-admin/backup/status') { const documents=await Promise.all((data.documentRecords||[]).map(async item=>{try{return await stat(join(documentUploadDirectory,item.storedFileName))}catch{return null}})); const dataBytes=Buffer.byteLength(JSON.stringify(data)); const documentBytes=documents.reduce((total,item)=>total+Number(item?.size||0),0); return send(response,200,{generatedAt:new Date().toISOString(),dataBytes,documentBytes,totalBytes:dataBytes+documentBytes,documentsIncluded:documents.filter(Boolean).length,documentsMissing:documents.filter(item=>!item).length}) }
     if (request.method === 'GET' && url.pathname === '/api/system-admin/backup/download') { const generatedAt=new Date().toISOString(); const documentRecords=data.documentRecords||[]; const documents=await Promise.all(documentRecords.map(async item=>{try{return {record:item,content:await readFile(join(documentUploadDirectory,item.storedFileName))}}catch{return null}})); const availableDocuments=documents.filter(Boolean); const manifest={format:'st-dorothy-logical-backup-v1',generatedAt,documentsIncluded:availableDocuments.length,documentsMissing:documentRecords.length-availableDocuments.length,restoreNote:'This archive contains the complete school application state and uploaded learner documents. Keep it encrypted. Restore only with the portal technical administrator.'}; const zipName=`st-dorothy-school-backup_${generatedAt.slice(0,10)}.zip`; response.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':`attachment; filename="${zipName}"`,'Cache-Control':'no-store'}); const archive=new ZipArchive({zlib:{level:9}}); archive.on('error',error=>response.destroy(error)); archive.pipe(response); archive.append(Buffer.from(JSON.stringify(data,null,2)),{name:'school-data.json'}); archive.append(Buffer.from(JSON.stringify(manifest,null,2)),{name:'backup-manifest.json'}); archive.append(Buffer.from('St. Dorothy School Massimo backup\n\nThis archive contains school-data.json and uploaded learner documents. Save it only on an encrypted SSD or trusted encrypted storage. Contact the portal technical administrator before restoring.\n'),{name:'README.txt'}); for(const item of availableDocuments) archive.append(item.content,{name:`learner-documents/${safeFileName(item.record.storedFileName)}`}); await archive.finalize(); return }
@@ -1845,7 +1849,7 @@ const server = createServer(async (request, response) => {
       const learner = data.admissions.find(
         (item) => item.id === text(input.admissionId, 80),
       );
-      const amount = Number(input.amount);
+      const amount = Number(data.sponsorshipSettings?.standardAmount || 2000);
       const placement = learner?.placement;
       if (
         !learner ||
