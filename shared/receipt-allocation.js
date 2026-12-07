@@ -1,4 +1,5 @@
 // Use the outstanding balance before this receipt, not the fee plan or payment amount.
 export function automaticArrearsDue(balance) {
-  return Number(balance) === 20800 ? 20800 : 0
+  const outstanding = Number(balance)
+  return Number.isFinite(outstanding) ? Math.max(0, Math.round((outstanding - 20800) * 100) / 100) : 0
 }
