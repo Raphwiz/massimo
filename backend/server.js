@@ -333,6 +333,22 @@ function normalisePhone(value) {
   return digits.replace(/^0(?=[17]\d{8}$)/, '254')
 }
 
+function normalisePersonName(value) {
+  return String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ')
+}
+
+function staffMatchesTeacherAccount(staffMember, account) {
+  const staffEmail = String(staffMember.email || '').trim().toLowerCase()
+  const accountIdentifier = String(account.identifier || '').trim().toLowerCase()
+  const staffPhone = normalisePhone(staffMember.phone)
+  const accountPhone = normalisePhone(account.identifier)
+  return Boolean(
+    (staffEmail && staffEmail === accountIdentifier) ||
+    (staffPhone && accountPhone && staffPhone === accountPhone) ||
+    (normalisePersonName(staffMember.fullName) && normalisePersonName(staffMember.fullName) === normalisePersonName(account.name))
+  )
+}
+
 function smsSegments(message) {
   const basic = "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà"
   const extended = '^{}\\[~]|€'
@@ -1349,8 +1365,7 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === 'GET' && url.pathname === '/api/staff') {
       const teacherAccounts = data.accounts.filter(account => account.role === 'teacher' && account.active !== false)
-      const staffEmails = new Set(data.staff.map(item => String(item.email || '').trim().toLowerCase()).filter(Boolean))
-      const accountTeachers = teacherAccounts.filter(account => !staffEmails.has(String(account.identifier || '').trim().toLowerCase())).map(account => ({ id: `account-staff-${account.id}`, accountId: account.id, fullName: account.name, role: 'Teacher', staffType: 'Teaching', phone: '', email: account.identifier, employmentStatus: 'Active', source: 'Portal account' }))
+      const accountTeachers = teacherAccounts.filter(account => !data.staff.some(staffMember => staffMatchesTeacherAccount(staffMember, account))).map(account => ({ id: `account-staff-${account.id}`, accountId: account.id, fullName: account.name, role: 'Teacher', staffType: 'Teaching', phone: /^254[17]\d{8}$/.test(normalisePhone(account.identifier)) ? normalisePhone(account.identifier) : '', email: String(account.identifier || '').includes('@') ? account.identifier : '', employmentStatus: 'Active', source: 'Portal account' }))
       return send(response, 200, [...data.staff, ...accountTeachers])
     }
     if (request.method === 'GET' && url.pathname === '/api/academics') {
@@ -2214,8 +2229,15 @@ const server = createServer(async (request, response) => {
       const role = text(input.role, 40)
       const phone = normalisePhone(input.phone)
       if (!fullName || !staffRoles.has(role)) return send(response, 400, { error: 'Staff name and a valid role are required.' })
+      const email = text(input.email, 100)
+      const duplicate = data.staff.find(item =>
+        (phone && normalisePhone(item.phone) === phone) ||
+        (email && String(item.email || '').trim().toLowerCase() === email.toLowerCase()) ||
+        (normalisePersonName(item.fullName) === normalisePersonName(fullName) && String(item.role || '').toLowerCase() === role.toLowerCase())
+      )
+      if (duplicate) return send(response, 409, { error: `${duplicate.fullName} is already in the staff register.` })
       const staffType = ['Teaching', 'Support'].includes(text(input.staffType, 20)) ? text(input.staffType, 20) : (/teacher|headteacher/i.test(role) ? 'Teaching' : 'Support')
-      const staffMember = { id: `staff-${Date.now()}`, fullName, role, staffType, phone, email: text(input.email, 100), employmentStatus: text(input.employmentStatus, 30) || 'Active', createdAt: new Date().toISOString() }
+      const staffMember = { id: `staff-${Date.now()}`, fullName, role, staffType, phone, email, employmentStatus: text(input.employmentStatus, 30) || 'Active', createdAt: new Date().toISOString() }
       data.staff.push(staffMember)
       await saveData(data)
       return send(response, 201, staffMember)
