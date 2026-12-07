@@ -456,6 +456,12 @@ function ensureSystemAdminAccount(data) {
 
 const allowedDocumentMimeTypes = new Set(['application/pdf', 'image/jpeg', 'image/png'])
 const schoolExpenseAccounts = new Set(['School Cash', 'Equity Bank Meru · A/C 0140296813439', 'DTB Bank Meru · A/C 0259364001', 'Trans Nation SACCO · A/C 68260900048201', 'Transport · Trans Nation Paybill 507900 · A/C 9000425'])
+const receivingAccountForChannel = paymentMethod => ({
+  'Equity Bank': 'Equity Bank Meru · A/C 0140296813439',
+  'DTB Bank': 'DTB Bank Meru · A/C 0259364001',
+  'Trans Nation SACCO': 'Trans Nation SACCO · A/C 68260900048201',
+  Cash: 'School Cash'
+})[paymentMethod] || ''
 const schoolExpenseCategories = new Set(['Salaries', 'Kitchen', 'Drugs / Medical', 'Electricity', 'Repairs & Maintenance', 'Fuel / Insurance', 'School Activities', 'Examinations', 'Equipment Purchase', 'Stationery', 'Facilitation', 'Remedials', 'Education Day', 'Chickens', 'Farm', 'Other'])
 const documentTypes = new Set(['Birth certificate', 'Transfer letter', 'Medical form', 'Passport photograph', 'Admission form', 'Other supporting document'])
 const noticeAudiences = new Set(['All parents and guardians', 'Specific grade parents and guardians', 'All staff', 'All portal users'])
@@ -882,7 +888,7 @@ async function createFeeStatementPdf(data, learner, servedBy = 'School office') 
   try { document.image(await readFile(crestPath), 42, 36, { fit: [54, 54] }) } catch { /* Statement remains valid without its crest. */ }
   document.fillColor('#173662').fontSize(17).font('Helvetica-Bold').text("ST. DOROTHY'S SCHOOL MASSIMO", 108, 42); document.fontSize(8.5).font('Helvetica').text('P.O. Box 36-60607, Mikinduri, Meru, Kenya | +254 722 841 569 | stdorothysschoolmassimo@gmail.com', 108, 66); document.moveTo(42, 100).lineTo(553, 100).stroke('#1D5EAA')
   document.fillColor('#173662').fontSize(15).font('Helvetica-Bold').text('FEE STATEMENT', 42, 116); document.fontSize(8.5).font('Helvetica').fillColor('#536b84').text(`Statement No: ${statementNumber}`, 42, 138).text(`Generated: ${generatedAt.toLocaleString('en-KE')} | Statement period: ${finance.term || 'Current placement period'}`, 42, 151)
-  document.fillColor('#173662').fontSize(10).font('Helvetica-Bold').text('Learner and guardian', 42, 180); document.font('Helvetica').fontSize(9).text(`Learner: ${learner.learnerName}`, 42, 198).text(`Admission number: ${learner.admissionNumber || 'Pending'}    Grade/Class: ${learner.placement?.className || learner.grade}`, 42, 212).text(`Guardian: ${learner.guardianName || 'Not recorded'}    Phone: ${learner.guardianPhone || 'Not recorded'}`, 42, 226)
+  document.fillColor('#173662').fontSize(10).font('Helvetica-Bold').text('Learner and guardian', 42, 180); document.font('Helvetica').fontSize(9).text(`Learner: ${learner.learnerName}`, 42, 198).text(`Admission number: ${learner.admissionNumber || 'Pending'}    Grade: ${learner.grade || 'Not recorded'}`, 42, 212).text(`Guardian: ${learner.guardianName || 'Not recorded'}    Phone: ${learner.guardianPhone || 'Not recorded'}`, 42, 226)
   document.fillColor('#173662').font('Helvetica-Bold').fontSize(10).text('Account summary', 42, 258); document.font('Helvetica').fontSize(9).text(`Gross fee plan: ${finance.grossFeeDue === null ? 'Fee plan pending' : money(finance.grossFeeDue)}`, 42, 277).text(`School sponsorship: ${money(finance.sponsorshipAmount)}${finance.sponsorshipAmount ? '' : ' (none recorded)'}`, 42, 291).text(`Family fee obligation: ${finance.feeDue === null ? 'Fee plan pending' : money(finance.feeDue)}`, 42, 305).text(`Recorded payments: ${money(finance.totalPaid)}`, 42, 319); document.fillColor('#933B3B').font('Helvetica-Bold').fontSize(13).text(`Outstanding balance: ${finance.balance === null ? 'Fee plan pending' : money(finance.balance)}`, 42, 342)
   document.fillColor('#173662').fontSize(10).text('Recorded payments and receipt references', 42, 360); document.font('Helvetica-Bold').fontSize(8).text('DATE', 42, 380).text('RECEIPT / REFERENCE', 125, 380).text('METHOD', 315, 380).text('AMOUNT', 440, 380); document.moveTo(42, 392).lineTo(553, 392).stroke('#B8C9DA'); document.font('Helvetica').fontSize(8)
   let y = 403; if (!receipts.length) document.text('No confirmed payments recorded for this learner.', 42, y)
@@ -907,7 +913,7 @@ async function createReceiptPdf(receipt, configuredVoteHeads = receiptVoteHeadLi
   heading('Learner and payment', 167)
   detail('LEARNER', receipt.learnerName, 189)
   detail('ADMISSION NUMBER', receipt.admissionNumber, 189, 210)
-  detail('GRADE / CLASS', receipt.className, 213)
+  detail('GRADE', receipt.grade, 213)
   detail('PAYMENT DATE', receipt.paymentDate || String(receipt.issuedAt || '').slice(0, 10), 213, 210)
   heading('Payment allocation', 247)
   document.rect(36, 265, 348, 13).fill('#E7F1FB')
@@ -963,7 +969,7 @@ function receiptForPrint(data, receipt, servedBy) {
     const remainder = Math.max(0, Number(receipt.amount || 0) - arrearsAmount)
     allocations = [...(arrearsAmount > 0 ? [{ voteHead:'Arrears', amount:arrearsAmount, automatic:true }] : []), ...(remainder > 0 ? [{ voteHead:'Tuition / Boarding fees', amount:remainder }] : [])]
   }
-  return { ...receipt, allocations, remainingBalance, balanceBeforePayment, servedBy: servedBy || receipt.servedBy || 'School office' }
+  return { ...receipt, grade: learner?.grade || receipt.grade || receipt.className, allocations, remainingBalance, balanceBeforePayment, servedBy: servedBy || receipt.servedBy || 'School office' }
 }
 
 function learnerAttendanceSummary(data, admissionId) {
@@ -2721,12 +2727,12 @@ const server = createServer(async (request, response) => {
       const learner = data.admissions.find(application => application.id === admissionId)
       const amount = Number(input.amount)
       const paymentMethod = text(input.paymentMethod, 30)
-      const receivedAccount = text(input.receivedAccount, 140)
+      const receivedAccount = receivingAccountForChannel(paymentMethod)
       const paymentReference = text(input.paymentReference, 80)
       const paymentDate = text(input.paymentDate, 10)
       if (!learner) return send(response, 404, { error: 'Select a valid learner account before issuing the receipt.' })
       if (!Number.isFinite(amount) || amount <= 0) return send(response, 400, { error: 'Enter a valid payment amount.' })
-      if (!paymentMethod || !paymentReference || !schoolExpenseAccounts.has(receivedAccount)) return send(response, 400, { error: 'Payment method, receiving school account and reference are required.' })
+      if (!paymentMethod || !paymentReference || !receivedAccount) return send(response, 400, { error: 'Select a valid payment channel and enter the payment reference.' })
       if (data.receipts.some(receipt => String(receipt.paymentMethod || '').toLowerCase() === paymentMethod.toLowerCase() && String(receipt.paymentReference || '').toLowerCase() === paymentReference.toLowerCase())) return send(response, 409, { error: 'This payment reference has already been confirmed. Check the saved receipts before recording it again.' })
       const financeBefore = currentFeeSummary(data, learner)
       const arrearsDue = automaticArrearsDue(financeBefore.balance)
@@ -2744,6 +2750,7 @@ const server = createServer(async (request, response) => {
         admissionId: learner.id,
         admissionNumber: learner.admissionNumber,
         learnerName: learner.learnerName,
+        grade: learner.grade,
         className: learner.placement?.className || learner.grade,
         guardianName: learner.guardianName,
         guardianPhone: learner.guardianPhone,
