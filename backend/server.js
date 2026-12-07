@@ -92,7 +92,8 @@ const seedData = {
   financeApprovals: [],
   websiteSettings: { socialLinks: { facebook: '', instagram: '', youtube: '', tiktok: '' }, gallery: [] },
   admissionEnquiries: [],
-  academicPeriod: { academicYear: '2026', term: 'Term 2', status: 'Active', openingDate: '', closingDate: '', activatedAt: '', activatedBy: 'System' }
+  academicPeriod: { academicYear: '2026', term: 'Term 2', status: 'Active', openingDate: '', closingDate: '', activatedAt: '', activatedBy: 'System' },
+  receiptVoteHeads: ['Tuition / Boarding fees','Meals / Lunch programme','Transport','Examinations / Assessments','Activity, Sports & Trips','Development / PTA projects','Books, Stationery & Learning materials','Medical / Insurance','Uniform','Damages / Lost items']
 }
 
 async function loadData() {
@@ -264,7 +265,9 @@ function routeRoles(method, path) {
   if (path === '/api/system-admin/website-settings') return ['system-admin']
   if (path === '/api/system-admin/sponsorship-settings') return ['system-admin']
   if (path === '/api/system-admin/academic-period') return ['system-admin']
+  if (path === '/api/system-admin/receipt-vote-heads') return ['system-admin']
   if (path === '/api/academic-period') return ['system-admin', 'headteacher', 'secretary', 'teacher', 'bursar', 'parent']
+  if (path === '/api/receipt-vote-heads') return ['bursar', 'secretary']
   if (path === '/api/public/website-settings') return null
   if (path === '/api/accounts' || path.startsWith('/api/accounts/')) return ['system-admin']
   if (path === '/api/parent-portal') return ['system-admin']
@@ -644,7 +647,10 @@ function academicPeriodReadiness(data, academicYear, term) {
 
 const money = value => `KES ${Number(value || 0).toLocaleString('en-KE')}`
 const receiptVoteHeadList = ['Tuition / Boarding fees','Meals / Lunch programme','Transport','Examinations / Assessments','Activity, Sports & Trips','Development / PTA projects','Books, Stationery & Learning materials','Medical / Insurance','Uniform','Damages / Lost items']
-const receiptVoteHeads = new Set(receiptVoteHeadList)
+function configuredReceiptVoteHeads(data) {
+  const configured = Array.isArray(data.receiptVoteHeads) ? data.receiptVoteHeads.map(item => text(item, 80)).filter(Boolean) : []
+  return configured.length ? [...new Set(configured)] : [...receiptVoteHeadList]
+}
 const safePdfName = value => String(value || 'learner').replace(/[^a-z0-9_-]+/gi, '_').replace(/^_+|_+$/g, '')
 async function createClassListPdf(data, schoolClass) {
   const learners = data.admissions
@@ -884,7 +890,7 @@ async function createFeeStatementPdf(data, learner, servedBy = 'School office') 
   document.fillColor('#536b84').fontSize(7.5).text(`Prepared for you by ${servedBy}. Thank you.`, 42, 746, { align: 'center', width: 510 }); document.text('This is a computer-generated private fee statement. It is intended only for the learner’s parent or guardian.', 42, 760, { align: 'center', width: 510 }); document.end(); return finished
 }
 
-async function createReceiptPdf(receipt) {
+async function createReceiptPdf(receipt, configuredVoteHeads = receiptVoteHeadList) {
   const chunks = []; const document = new PDFDocument({ size: 'A5', margin: 36 }); document.on('data', chunk => chunks.push(chunk))
   const finished = new Promise((resolve, reject) => { document.on('end', () => resolve(Buffer.concat(chunks))); document.on('error', reject) })
   try { document.image(await readFile(crestPath), 191, 16, { fit: [38, 38] }) } catch { /* The receipt remains valid if the crest is unavailable. */ }
@@ -908,11 +914,14 @@ async function createReceiptPdf(receipt) {
   let allocationY = 281
   const savedAllocations = Array.isArray(receipt.allocations) ? receipt.allocations : []
   const amountFor = voteHead => savedAllocations.filter(item => item.voteHead === voteHead || (voteHead === 'Tuition / Boarding fees' && ['Tuition / School fees','Boarding fees','School fees','Other approved charge'].includes(item.voteHead)) || (voteHead === 'Books, Stationery & Learning materials' && item.voteHead === 'ICT / Computer')).reduce((total, item) => total + Number(item.amount || 0), 0)
-  const allocationRows = ['Arrears', ...receiptVoteHeadList].map(voteHead => ({ voteHead, amount: amountFor(voteHead) }))
+  const historicalVoteHeads = savedAllocations.map(item => item.voteHead).filter(voteHead => voteHead && voteHead !== 'Arrears')
+  const allocationRows = ['Arrears', ...new Set([...configuredVoteHeads, ...historicalVoteHeads])].map(voteHead => ({ voteHead, amount: amountFor(voteHead) }))
+  const allocationStep = allocationRows.length > 11 ? 7 : 9.5
+  const allocationFontSize = allocationRows.length > 11 ? 5.8 : 6.5
   allocationRows.forEach((item, index) => {
-    document.rect(36, allocationY - 2, 348, 10).fill(index % 2 === 0 ? '#F3F6F9' : '#FFFFFF')
-    document.fillColor(item.amount > 0 ? '#173662' : '#536B84').font(item.amount > 0 ? 'Helvetica-Bold' : 'Helvetica').fontSize(6.5).text(item.voteHead, 41, allocationY, { width: 238 }).text(money(item.amount), 286, allocationY, { width: 93, align:'right' })
-    allocationY += 9.5
+    document.rect(36, allocationY - 2, 348, allocationStep + .5).fill(index % 2 === 0 ? '#F3F6F9' : '#FFFFFF')
+    document.fillColor(item.amount > 0 ? '#173662' : '#536B84').font(item.amount > 0 ? 'Helvetica-Bold' : 'Helvetica').fontSize(allocationFontSize).text(item.voteHead, 41, allocationY, { width: 238 }).text(money(item.amount), 286, allocationY, { width: 93, align:'right' })
+    allocationY += allocationStep
   })
   document.rect(36, allocationY - 1, 348, 15).fill('#E7F1FB')
   document.fillColor('#173662').font('Helvetica-Bold').fontSize(8).text('TOTAL', 41, allocationY + 3).text(money(receipt.amount), 286, allocationY + 3, { width:93, align:'right' })
@@ -1090,17 +1099,20 @@ const server = createServer(async (request, response) => {
     data.websiteSettings ??= { socialLinks: { facebook: '', instagram: '', youtube: '', tiktok: '' }, gallery: [] }
     const academicPeriodAdded = !data.academicPeriod
     data.academicPeriod ??= { academicYear: '2026', term: 'Term 2', status: 'Active', openingDate: '', closingDate: '', activatedAt: '', activatedBy: 'System' }
+    const receiptVoteHeadsAdded = !Array.isArray(data.receiptVoteHeads) || !data.receiptVoteHeads.length
+    if (receiptVoteHeadsAdded) data.receiptVoteHeads = [...receiptVoteHeadList]
     const noticesAdded = !Array.isArray(data.notices)
     data.notices = noticesAdded ? structuredClone(defaultNotices) : data.notices
     const noticeFieldsAdded = ensureNoticeFields(data.notices)
     const admissionNumbersAdded = ensureAdmissionNumbers(data.admissions)
     const schoolClassesAdded = ensureSchoolClasses(data)
 
-    if (accountsAdded || systemAdminAdded || feePlansAdded || cbcSubjectsAdded || academicPeriodAdded) await saveData(data)
+    if (accountsAdded || systemAdminAdded || feePlansAdded || cbcSubjectsAdded || academicPeriodAdded || receiptVoteHeadsAdded) await saveData(data)
     if (!requireAccess(request, response, data, url)) return
 
     if (request.method === 'GET' && url.pathname === '/api/health') return send(response, 200, { status: 'ok' })
     if (request.method === 'GET' && url.pathname === '/api/academic-period') return send(response, 200, academicPeriodForClient(data))
+    if (request.method === 'GET' && url.pathname === '/api/receipt-vote-heads') return send(response, 200, configuredReceiptVoteHeads(data))
     if (request.method === 'POST' && url.pathname === '/api/auth/login') {
       if (signInRateLimited(request, 'login', 8, 15 * 60_000)) return send(response, 429, { error: 'Too many sign-in attempts. Please wait 15 minutes before trying again.' })
       const input = await body(request)
@@ -1188,6 +1200,17 @@ const server = createServer(async (request, response) => {
       addAccountAudit(data, 'Academic period activated', request.account, `${previous.term} ${previous.academicYear} changed to ${term} ${academicYear}; learner promotions were not changed.`)
       await saveData(data)
       return send(response, 200, { current:academicPeriodForClient(data), readiness:academicPeriodReadiness(data, academicYear, term) })
+    }
+    if (request.method === 'GET' && url.pathname === '/api/system-admin/receipt-vote-heads') return send(response, 200, { voteHeads:configuredReceiptVoteHeads(data) })
+    if (request.method === 'PUT' && url.pathname === '/api/system-admin/receipt-vote-heads') {
+      const input = await body(request)
+      const voteHeads = (Array.isArray(input.voteHeads) ? input.voteHeads : []).map(item => text(item, 80)).filter(Boolean)
+      const unique = [...new Set(voteHeads.map(item => item.toLowerCase()))]
+      if (voteHeads.length < 1 || voteHeads.length > 14 || unique.length !== voteHeads.length || voteHeads.some(item => item.toLowerCase() === 'arrears')) return send(response, 400, { error:'Keep between 1 and 14 unique vote heads. Arrears is automatic and cannot be added as a vote head.' })
+      data.receiptVoteHeads = voteHeads
+      addAccountAudit(data, 'Receipt vote heads updated', request.account, `${voteHeads.length} active vote heads: ${voteHeads.join(', ')}`)
+      await saveData(data)
+      return send(response, 200, { voteHeads:configuredReceiptVoteHeads(data) })
     }
     if (request.method === 'GET' && url.pathname === '/api/system-admin/logs') { const accountLogs=(data.accountAudit||[]).map(item=>({ id:`account-${item.id}`, area:'System access', action:item.action||'Account activity', detail:item.detail||item.accountName||'', by:item.by||item.performedBy||'System', createdAt:item.createdAt })); const financeLogs=(data.financeAudit||[]).map(item=>({ id:`finance-${item.id}`, area:'Finance', action:`${item.action||'Updated'} ${item.recordType||'record'}`, detail:item.detail||'', by:item.by||'System', createdAt:item.createdAt })); return send(response,200,[...accountLogs,...financeLogs].sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,300)) }
     if (request.method === 'GET' && url.pathname === '/api/system-admin/backup/status') { const documents=await Promise.all((data.documentRecords||[]).map(async item=>{try{return await stat(join(documentUploadDirectory,item.storedFileName))}catch{return null}})); const dataBytes=Buffer.byteLength(JSON.stringify(data)); const documentBytes=documents.reduce((total,item)=>total+Number(item?.size||0),0); return send(response,200,{generatedAt:new Date().toISOString(),dataBytes,documentBytes,totalBytes:dataBytes+documentBytes,documentsIncluded:documents.filter(Boolean).length,documentsMissing:documents.filter(item=>!item).length}) }
@@ -2078,7 +2101,7 @@ const server = createServer(async (request, response) => {
       const receiptId = decodeURIComponent(url.pathname.split('/')[4]); const receipt = data.receipts.find(item => item.id === receiptId)
       if (!receipt) return send(response, 404, { error: 'Payment receipt not found.' })
       const printableReceipt = receiptForPrint(data, receipt, request.account.name)
-      const pdf = await createReceiptPdf(printableReceipt); response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `${url.searchParams.has('download') ? 'attachment' : 'inline'}; filename="st_dorothy_receipt_${safePdfName(receipt.receiptNumber || receipt.id)}.pdf"` }); return response.end(pdf)
+      const pdf = await createReceiptPdf(printableReceipt, configuredReceiptVoteHeads(data)); response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `${url.searchParams.has('download') ? 'attachment' : 'inline'}; filename="st_dorothy_receipt_${safePdfName(receipt.receiptNumber || receipt.id)}.pdf"` }); return response.end(pdf)
     }
     if (request.method === 'GET' && url.pathname === '/api/finance/receipts') return send(response, 200, data.receipts)
     if (request.method === 'GET' && url.pathname === '/api/finance/mpesa-transactions') return send(response, 200, data.mpesaTransactions)
@@ -2707,7 +2730,8 @@ const server = createServer(async (request, response) => {
       const financeBefore = currentFeeSummary(data, learner)
       const arrearsDue = financeBefore.importedBalance ? Math.max(0, Number(financeBefore.balance || 0)) : 0
       const arrearsApplied = Math.min(amount, arrearsDue)
-      const manualAllocations = (Array.isArray(input.allocations) ? input.allocations : []).map(item => ({ voteHead:text(item.voteHead,80), amount:Number(item.amount), note:text(item.note,100) })).filter(item => receiptVoteHeads.has(item.voteHead) && Number.isFinite(item.amount) && item.amount > 0)
+      const allowedVoteHeads = new Set(configuredReceiptVoteHeads(data))
+      const manualAllocations = (Array.isArray(input.allocations) ? input.allocations : []).map(item => ({ voteHead:text(item.voteHead,80), amount:Number(item.amount), note:text(item.note,100) })).filter(item => allowedVoteHeads.has(item.voteHead) && Number.isFinite(item.amount) && item.amount > 0)
       const manuallyAllocated = manualAllocations.reduce((sum,item)=>sum+item.amount,0)
       const allocationRemainder = Math.round((amount-arrearsApplied-manuallyAllocated)*100)/100
       if (Math.abs(allocationRemainder) > 0.001) return send(response,400,{error:`Allocate the remaining ${money(Math.max(0,amount-arrearsApplied))} to one or more vote heads before confirming this receipt.`})
