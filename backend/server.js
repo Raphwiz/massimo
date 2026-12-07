@@ -9,6 +9,7 @@ import ExcelJS from 'exceljs'
 import PDFDocument from 'pdfkit'
 import { ZipArchive } from 'archiver'
 import unzipper from 'unzipper'
+import { automaticArrearsDue } from '../shared/receipt-allocation.js'
 
 const backendRoot = dirname(fileURLToPath(import.meta.url))
 const root = dirname(backendRoot)
@@ -2728,7 +2729,7 @@ const server = createServer(async (request, response) => {
       if (!paymentMethod || !paymentReference || !schoolExpenseAccounts.has(receivedAccount)) return send(response, 400, { error: 'Payment method, receiving school account and reference are required.' })
       if (data.receipts.some(receipt => String(receipt.paymentMethod || '').toLowerCase() === paymentMethod.toLowerCase() && String(receipt.paymentReference || '').toLowerCase() === paymentReference.toLowerCase())) return send(response, 409, { error: 'This payment reference has already been confirmed. Check the saved receipts before recording it again.' })
       const financeBefore = currentFeeSummary(data, learner)
-      const arrearsDue = financeBefore.importedBalance ? Math.max(0, Number(financeBefore.balance || 0)) : 0
+      const arrearsDue = automaticArrearsDue(financeBefore.balance)
       const arrearsApplied = Math.min(amount, arrearsDue)
       const allowedVoteHeads = new Set(configuredReceiptVoteHeads(data))
       const manualAllocations = (Array.isArray(input.allocations) ? input.allocations : []).map(item => ({ voteHead:text(item.voteHead,80), amount:Number(item.amount), note:text(item.note,100) })).filter(item => allowedVoteHeads.has(item.voteHead) && Number.isFinite(item.amount) && item.amount > 0)
