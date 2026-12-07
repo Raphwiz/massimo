@@ -91,7 +91,8 @@ const seedData = {
   financeAudit: [],
   financeApprovals: [],
   websiteSettings: { socialLinks: { facebook: '', instagram: '', youtube: '', tiktok: '' }, gallery: [] },
-  admissionEnquiries: []
+  admissionEnquiries: [],
+  academicPeriod: { academicYear: '2026', term: 'Term 2', status: 'Active', openingDate: '', closingDate: '', activatedAt: '', activatedBy: 'System' }
 }
 
 async function loadData() {
@@ -262,6 +263,8 @@ function routeRoles(method, path) {
   if (path === '/api/system-admin/go-live') return ['system-admin']
   if (path === '/api/system-admin/website-settings') return ['system-admin']
   if (path === '/api/system-admin/sponsorship-settings') return ['system-admin']
+  if (path === '/api/system-admin/academic-period') return ['system-admin']
+  if (path === '/api/academic-period') return ['system-admin', 'headteacher', 'secretary', 'teacher', 'bursar', 'parent']
   if (path === '/api/public/website-settings') return null
   if (path === '/api/accounts' || path.startsWith('/api/accounts/')) return ['system-admin']
   if (path === '/api/parent-portal') return ['system-admin']
@@ -616,6 +619,28 @@ function currentFeeSummary(data, application) {
 
 function addFinanceAudit(data, request, action, recordType, recordId, detail = '') { data.financeAudit ??= []; data.financeAudit.unshift({ id:`finance-audit-${Date.now()}-${Math.random().toString(36).slice(2,7)}`, action, recordType, recordId, detail, by:request.account.name, role:request.account.role, createdAt:new Date().toISOString() }) }
 function addAccountAudit(data, action, account, detail = '') { data.accountAudit ??= []; data.accountAudit.unshift({ id:`audit-${Date.now()}-${Math.random().toString(36).slice(2,7)}`, action, accountId:account?.id || '', accountName:account?.name || '', by:account?.name || 'System', detail, createdAt:new Date().toISOString() }) }
+
+function academicPeriodForClient(data) {
+  const period = data.academicPeriod || {}
+  return { academicYear: /^\d{4}$/.test(String(period.academicYear || '')) ? String(period.academicYear) : '2026', term: ['Term 1', 'Term 2', 'Term 3'].includes(period.term) ? period.term : 'Term 2', status: period.status || 'Active', openingDate: period.openingDate || '', closingDate: period.closingDate || '', activatedAt: period.activatedAt || '', activatedBy: period.activatedBy || 'System' }
+}
+
+function academicPeriodReadiness(data, academicYear, term) {
+  const activeClasses = data.schoolClasses.filter(item => item.academicYear === academicYear && item.status === 'Active')
+  const classNames = new Set(activeClasses.map(item => item.className))
+  const placedLearners = data.admissions.filter(item => item.placement?.academicYear === academicYear && classNames.has(item.placement.className))
+  const learnersOutsidePeriod = data.admissions.filter(item => !item.placement || item.placement.academicYear !== academicYear || !classNames.has(item.placement.className))
+  const feePlans = data.feeStructures.filter(item => item.academicYear === academicYear && item.term === term)
+  const teacherAssignments = data.teacherAssignments.filter(item => item.academicYear === academicYear)
+  const activeSponsorships = (data.feeAdjustments || []).filter(item => item.type === 'Sponsorship' && item.status !== 'Reversed')
+  return { academicYear, term, checks:[
+    { key:'classes', label:'Active class streams', count:activeClasses.length, ready:activeClasses.length > 0, detail:activeClasses.length ? `${activeClasses.length} active class streams` : `No active classes for ${academicYear}` },
+    { key:'placements', label:'Learners placed for the year', count:placedLearners.length, ready:placedLearners.length > 0 && learnersOutsidePeriod.length === 0, detail:`${placedLearners.length} ready · ${learnersOutsidePeriod.length} need placement review` },
+    { key:'fees', label:'Fee plans for the term', count:feePlans.length, ready:feePlans.length > 0, detail:feePlans.length ? `${feePlans.length} fee plans configured` : `No fee plans for ${term} ${academicYear}` },
+    { key:'teachers', label:'Teaching assignments', count:teacherAssignments.length, ready:teacherAssignments.length > 0, detail:teacherAssignments.length ? `${teacherAssignments.length} assignments saved` : 'Class and subject assignments need review' },
+    { key:'sponsorships', label:'Continuing sponsorships', count:activeSponsorships.length, ready:true, detail:`${activeSponsorships.length} continuing sponsorships will remain active` }
+  ], activeClasses:activeClasses.length, placedLearners:placedLearners.length, learnersNeedingReview:learnersOutsidePeriod.length, feePlans:feePlans.length, teacherAssignments:teacherAssignments.length, continuingSponsorships:activeSponsorships.length }
+}
 
 const money = value => `KES ${Number(value || 0).toLocaleString('en-KE')}`
 const receiptVoteHeadList = ['Tuition / Boarding fees','Meals / Lunch programme','Transport','Examinations / Assessments','Activity, Sports & Trips','Development / PTA projects','Books, Stationery & Learning materials','Medical / Insurance','Uniform','Damages / Lost items']
@@ -1063,16 +1088,19 @@ const server = createServer(async (request, response) => {
     data.financeAudit ??= []
     data.financeApprovals ??= []
     data.websiteSettings ??= { socialLinks: { facebook: '', instagram: '', youtube: '', tiktok: '' }, gallery: [] }
+    const academicPeriodAdded = !data.academicPeriod
+    data.academicPeriod ??= { academicYear: '2026', term: 'Term 2', status: 'Active', openingDate: '', closingDate: '', activatedAt: '', activatedBy: 'System' }
     const noticesAdded = !Array.isArray(data.notices)
     data.notices = noticesAdded ? structuredClone(defaultNotices) : data.notices
     const noticeFieldsAdded = ensureNoticeFields(data.notices)
     const admissionNumbersAdded = ensureAdmissionNumbers(data.admissions)
     const schoolClassesAdded = ensureSchoolClasses(data)
 
-    if (accountsAdded || systemAdminAdded || feePlansAdded || cbcSubjectsAdded) await saveData(data)
+    if (accountsAdded || systemAdminAdded || feePlansAdded || cbcSubjectsAdded || academicPeriodAdded) await saveData(data)
     if (!requireAccess(request, response, data, url)) return
 
     if (request.method === 'GET' && url.pathname === '/api/health') return send(response, 200, { status: 'ok' })
+    if (request.method === 'GET' && url.pathname === '/api/academic-period') return send(response, 200, academicPeriodForClient(data))
     if (request.method === 'POST' && url.pathname === '/api/auth/login') {
       if (signInRateLimited(request, 'login', 8, 15 * 60_000)) return send(response, 429, { error: 'Too many sign-in attempts. Please wait 15 minutes before trying again.' })
       const input = await body(request)
@@ -1141,6 +1169,26 @@ const server = createServer(async (request, response) => {
     if (request.method === 'GET' && url.pathname === '/api/finance/sponsorship-settings') return send(response,200,{standardAmount:Number(data.sponsorshipSettings?.standardAmount||2000)})
     if (request.method === 'GET' && url.pathname === '/api/system-admin/sponsorship-settings') return send(response,200,{standardAmount:Number(data.sponsorshipSettings?.standardAmount||2000)})
     if (request.method === 'PUT' && url.pathname === '/api/system-admin/sponsorship-settings') { const input=await body(request);const standardAmount=Number(input.standardAmount);if(!Number.isFinite(standardAmount)||standardAmount<=0||standardAmount>100000)return send(response,400,{error:'Enter a sponsorship amount between KES 1 and KES 100,000.'});data.sponsorshipSettings={standardAmount:Math.round(standardAmount),updatedAt:new Date().toISOString(),updatedBy:request.account.name};addAccountAudit(data,'Sponsorship setting updated',request.account,`Standard sponsorship changed to ${money(standardAmount)}`);await saveData(data);return send(response,200,data.sponsorshipSettings) }
+    if (request.method === 'GET' && url.pathname === '/api/system-admin/academic-period') {
+      const current = academicPeriodForClient(data)
+      const academicYear = text(url.searchParams.get('academicYear'), 4) || current.academicYear
+      const term = text(url.searchParams.get('term'), 20) || current.term
+      return send(response, 200, { current, readiness:academicPeriodReadiness(data, academicYear, term) })
+    }
+    if (request.method === 'PUT' && url.pathname === '/api/system-admin/academic-period') {
+      const input = await body(request)
+      const academicYear = text(input.academicYear, 4), term = text(input.term, 20)
+      const openingDate = text(input.openingDate, 10), closingDate = text(input.closingDate, 10)
+      if (!/^\d{4}$/.test(academicYear) || !['Term 1', 'Term 2', 'Term 3'].includes(term)) return send(response, 400, { error:'Choose a valid academic year and term.' })
+      if ((openingDate && !/^\d{4}-\d{2}-\d{2}$/.test(openingDate)) || (closingDate && !/^\d{4}-\d{2}-\d{2}$/.test(closingDate)) || (openingDate && closingDate && openingDate > closingDate)) return send(response, 400, { error:'Enter valid opening and closing dates in the correct order.' })
+      const expectedConfirmation = `ACTIVATE ${term.toUpperCase()} ${academicYear}`
+      if (text(input.confirmation, 40).toUpperCase() !== expectedConfirmation) return send(response, 400, { error:`Type ${expectedConfirmation} to confirm the academic-period change.` })
+      const previous = academicPeriodForClient(data), activatedAt = new Date().toISOString()
+      data.academicPeriod = { academicYear, term, status:'Active', openingDate, closingDate, activatedAt, activatedBy:request.account.name }
+      addAccountAudit(data, 'Academic period activated', request.account, `${previous.term} ${previous.academicYear} changed to ${term} ${academicYear}; learner promotions were not changed.`)
+      await saveData(data)
+      return send(response, 200, { current:academicPeriodForClient(data), readiness:academicPeriodReadiness(data, academicYear, term) })
+    }
     if (request.method === 'GET' && url.pathname === '/api/system-admin/logs') { const accountLogs=(data.accountAudit||[]).map(item=>({ id:`account-${item.id}`, area:'System access', action:item.action||'Account activity', detail:item.detail||item.accountName||'', by:item.by||item.performedBy||'System', createdAt:item.createdAt })); const financeLogs=(data.financeAudit||[]).map(item=>({ id:`finance-${item.id}`, area:'Finance', action:`${item.action||'Updated'} ${item.recordType||'record'}`, detail:item.detail||'', by:item.by||'System', createdAt:item.createdAt })); return send(response,200,[...accountLogs,...financeLogs].sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,300)) }
     if (request.method === 'GET' && url.pathname === '/api/system-admin/backup/status') { const documents=await Promise.all((data.documentRecords||[]).map(async item=>{try{return await stat(join(documentUploadDirectory,item.storedFileName))}catch{return null}})); const dataBytes=Buffer.byteLength(JSON.stringify(data)); const documentBytes=documents.reduce((total,item)=>total+Number(item?.size||0),0); return send(response,200,{generatedAt:new Date().toISOString(),dataBytes,documentBytes,totalBytes:dataBytes+documentBytes,documentsIncluded:documents.filter(Boolean).length,documentsMissing:documents.filter(item=>!item).length}) }
     if (request.method === 'GET' && url.pathname === '/api/system-admin/backup/download') { const generatedAt=new Date().toISOString(); const documentRecords=data.documentRecords||[]; const documents=await Promise.all(documentRecords.map(async item=>{try{return {record:item,content:await readFile(join(documentUploadDirectory,item.storedFileName))}}catch{return null}})); const availableDocuments=documents.filter(Boolean); const manifest={format:'st-dorothy-logical-backup-v1',generatedAt,documentsIncluded:availableDocuments.length,documentsMissing:documentRecords.length-availableDocuments.length,restoreNote:'This archive contains the complete school application state and uploaded learner documents. Keep it encrypted. Restore only with the portal technical administrator.'}; const zipName=`st-dorothy-school-backup_${generatedAt.slice(0,10)}.zip`; response.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':`attachment; filename="${zipName}"`,'Cache-Control':'no-store'}); const archive=new ZipArchive({zlib:{level:9}}); archive.on('error',error=>response.destroy(error)); archive.pipe(response); archive.append(Buffer.from(JSON.stringify(data,null,2)),{name:'school-data.json'}); archive.append(Buffer.from(JSON.stringify(manifest,null,2)),{name:'backup-manifest.json'}); archive.append(Buffer.from('St. Dorothy School Massimo backup\n\nThis archive contains school-data.json and uploaded learner documents. Save it only on an encrypted SSD or trusted encrypted storage. Contact the portal technical administrator before restoring.\n'),{name:'README.txt'}); for(const item of availableDocuments) archive.append(item.content,{name:`learner-documents/${safeFileName(item.record.storedFileName)}`}); await archive.finalize(); return }
@@ -2312,7 +2360,8 @@ const server = createServer(async (request, response) => {
       const outOf = Number(input.outOf)
       if (!className || !subjectName || !title || !Number.isFinite(outOf) || outOf <= 0) return send(response, 400, { error: 'Class, subject, assessment title, and maximum score are required.' })
       if (request.account.role === 'teacher' && !data.teacherAssignments.some(item => item.className === className && item.subjectName === subjectName && String(item.staffName || '').trim().toLowerCase() === String(request.account.name || '').trim().toLowerCase())) return send(response, 403, { error: 'You can create assessments only for your assigned classes and subjects.' })
-      const assessment = { id: `assessment-${Date.now()}`, className, subjectName, title, outOf, term: text(input.term, 20) || 'Term 3', academicYear: text(input.academicYear, 10) || '2026', createdAt: new Date().toISOString() }
+      const activePeriod = academicPeriodForClient(data)
+      const assessment = { id: `assessment-${Date.now()}`, className, subjectName, title, outOf, term: text(input.term, 20) || activePeriod.term, academicYear: text(input.academicYear, 10) || activePeriod.academicYear, createdAt: new Date().toISOString() }
       data.assessments.push(assessment)
       await saveData(data)
       return send(response, 201, assessment)
