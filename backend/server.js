@@ -459,8 +459,7 @@ const schoolExpenseAccounts = new Set(['School Cash', 'Equity Bank Meru · A/C 0
 const receivingAccountForChannel = paymentMethod => ({
   'Equity Bank': 'Equity Bank Meru · A/C 0140296813439',
   'DTB Bank': 'DTB Bank Meru · A/C 0259364001',
-  'Trans Nation SACCO': 'Trans Nation SACCO · A/C 68260900048201',
-  Cash: 'School Cash'
+  'Trans Nation SACCO': 'Trans Nation SACCO · A/C 68260900048201'
 })[paymentMethod] || ''
 const schoolExpenseCategories = new Set(['Salaries', 'Kitchen', 'Drugs / Medical', 'Electricity', 'Repairs & Maintenance', 'Fuel / Insurance', 'School Activities', 'Examinations', 'Equipment Purchase', 'Stationery', 'Facilitation', 'Remedials', 'Education Day', 'Chickens', 'Farm', 'Other'])
 const documentTypes = new Set(['Birth certificate', 'Transfer letter', 'Medical form', 'Passport photograph', 'Admission form', 'Other supporting document'])

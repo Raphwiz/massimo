@@ -276,6 +276,10 @@ function ManualPaymentsPage({ secretary = false }) {
   useEffect(()=>{
     const accountSelect=document.querySelector('.vote-head-payment-form select[name="receivedAccount"]')
     if(accountSelect){ accountSelect.required=false; accountSelect.value='School Cash' }
+    const paymentSelect=document.querySelector('.vote-head-payment-form select[name="paymentMethod"]')
+    const cashOption=[...(paymentSelect?.options||[])].find(option=>option.value==='Cash')
+    if(cashOption)cashOption.remove()
+    if(paymentSelect?.value==='Cash')paymentSelect.value='Equity Bank'
   },[selectedId])
   const normalise=value=>String(value||'').replace(/\s+/g,'').toLowerCase();const matches=query.trim()?learners.filter(item=>[item.learnerName,item.admissionNumber,item.guardianPhone,item.guardianName].some(value=>normalise(value).includes(normalise(query)))).slice(0,8):[];const learner=learners.find(item=>item.id===selectedId);const choose=item=>{setSelectedId(item.id);setQuery(`${item.learnerName} · ${item.admissionNumber}`);setAmount('');setAllocations({});setStatus('')}
   const received=Number(amount||0);const arrearsDue=automaticArrearsDue(learner?.finance?.balance,learner?.finance?.currentPlanAmount);const arrearsApplied=Math.min(received,arrearsDue);const manuallyAllocated=Object.values(allocations).reduce((sum,value)=>sum+Number(value||0),0);const remaining=Math.max(0,Math.round((received-arrearsApplied-manuallyAllocated)*100)/100)
