@@ -2747,9 +2747,10 @@ const server = createServer(async (request, response) => {
       const arrearsApplied = Math.min(amount, arrearsDue)
       const allowedVoteHeads = new Set(configuredReceiptVoteHeads(data))
       let manualAllocations = (Array.isArray(input.allocations) ? input.allocations : []).map(item => ({ voteHead:text(item.voteHead,80), amount:Number(item.amount), note:text(item.note,100) })).filter(item => allowedVoteHeads.has(item.voteHead) && Number.isFinite(item.amount) && item.amount > 0)
-      if (arrearsDue === 0 && manualAllocations.length === 0) {
+      if (manualAllocations.length === 0) {
         const tuitionVoteHead = [...allowedVoteHeads].find(voteHead => /bes|tuition/i.test(voteHead))
-        if (tuitionVoteHead) manualAllocations = [{ voteHead:tuitionVoteHead, amount }]
+        const amountAfterArrears = Math.max(0,Math.round((amount-arrearsApplied)*100)/100)
+        if (tuitionVoteHead && amountAfterArrears > 0) manualAllocations = [{ voteHead:tuitionVoteHead, amount:amountAfterArrears }]
       }
       const manuallyAllocated = manualAllocations.reduce((sum,item)=>sum+item.amount,0)
       const allocationRemainder = Math.round((amount-arrearsApplied-manuallyAllocated)*100)/100
