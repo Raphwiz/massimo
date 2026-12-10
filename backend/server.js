@@ -2747,7 +2747,11 @@ const server = createServer(async (request, response) => {
       const arrearsDue = automaticArrearsDue(financeBefore.balance, financeBefore.currentPlanAmount)
       const arrearsApplied = Math.min(amount, arrearsDue)
       const allowedVoteHeads = new Set(configuredReceiptVoteHeads(data))
-      const manualAllocations = (Array.isArray(input.allocations) ? input.allocations : []).map(item => ({ voteHead:text(item.voteHead,80), amount:Number(item.amount), note:text(item.note,100) })).filter(item => allowedVoteHeads.has(item.voteHead) && Number.isFinite(item.amount) && item.amount > 0)
+      let manualAllocations = (Array.isArray(input.allocations) ? input.allocations : []).map(item => ({ voteHead:text(item.voteHead,80), amount:Number(item.amount), note:text(item.note,100) })).filter(item => allowedVoteHeads.has(item.voteHead) && Number.isFinite(item.amount) && item.amount > 0)
+      if (arrearsDue === 0 && manualAllocations.length === 0) {
+        const tuitionVoteHead = [...allowedVoteHeads].find(voteHead => /bes|tuition/i.test(voteHead))
+        if (tuitionVoteHead) manualAllocations = [{ voteHead:tuitionVoteHead, amount }]
+      }
       const manuallyAllocated = manualAllocations.reduce((sum,item)=>sum+item.amount,0)
       const allocationRemainder = Math.round((amount-arrearsApplied-manuallyAllocated)*100)/100
       if (Math.abs(allocationRemainder) > 0.001) return send(response,400,{error:`Allocate the remaining ${money(Math.max(0,amount-arrearsApplied))} to one or more vote heads before confirming this receipt.`})
