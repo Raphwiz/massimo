@@ -605,8 +605,16 @@ function placementSuggestions(data, academicYear) {
   })
 }
 
+function currentFeePlanAmount(data, application) {
+  const period = academicPeriodForClient(data)
+  const residency = application.residency || 'Day scholar'
+  const structure = data.feeStructures.find(item => item.grade === application.grade && (item.residency || 'Day scholar') === residency && item.academicYear === period.academicYear && item.term === period.term)
+  return structure ? Number(structure.amount) : null
+}
+
 function currentFeeSummary(data, application) {
   const placement = application.placement
+  const currentPlanAmount = currentFeePlanAmount(data, application)
   const sponsorships = (data.feeAdjustments || []).filter(item => item.admissionId === application.id && item.type === 'Sponsorship' && item.status !== 'Reversed')
   const sponsorshipAmount = sponsorships.reduce((total, item) => total + Number(item.amount || 0), 0)
   const balanceImport = (data.feeBalanceImports || []).filter(item => item.admissionId === application.id && Number.isFinite(Number(item.balance))).sort((a, b) => String(b.importedAt).localeCompare(String(a.importedAt)))[0]
@@ -615,16 +623,16 @@ function currentFeeSummary(data, application) {
     const totalPaid = data.receipts.filter(receipt => receipt.admissionId === application.id && (!importedAt || String(receipt.issuedAt || '') >= importedAt)).reduce((total, receipt) => total + Number(receipt.amount || 0), 0)
     const grossFeeDue = Math.max(0, Number(balanceImport.balance || 0))
     const feeDue = Math.max(0, grossFeeDue - sponsorshipAmount)
-    return { feeDue, grossFeeDue, sponsorshipAmount, bursaryAmount: sponsorshipAmount, totalPaid, balance: Math.max(0, feeDue - totalPaid), term: 'Imported school balance', importedBalance: true, importedAt }
+    return { feeDue, grossFeeDue, currentPlanAmount, sponsorshipAmount, bursaryAmount: sponsorshipAmount, totalPaid, balance: Math.max(0, feeDue - totalPaid), term: 'Imported school balance', importedBalance: true, importedAt }
   }
-  if (!placement?.academicYear || !placement?.term) return { feeDue: null, grossFeeDue: null, sponsorshipAmount, bursaryAmount: sponsorshipAmount, totalPaid: 0, balance: null, term: null }
+  if (!placement?.academicYear || !placement?.term) return { feeDue: null, grossFeeDue: null, currentPlanAmount, sponsorshipAmount, bursaryAmount: sponsorshipAmount, totalPaid: 0, balance: null, term: null }
   const residency = application.residency || 'Day scholar'
   const structure = data.feeStructures.find(item => item.grade === application.grade && (item.residency || 'Day scholar') === residency && item.academicYear === placement.academicYear && item.term === placement.term)
   const totalPaid = data.receipts.filter(receipt => receipt.admissionId === application.id).reduce((total, receipt) => total + Number(receipt.amount || 0), 0)
   const grossFeeDue = structure ? Number(structure.amount) : null
   const bursaryAmount = grossFeeDue === null ? 0 : sponsorshipAmount
   const feeDue = grossFeeDue === null ? null : Math.max(0, grossFeeDue - bursaryAmount)
-  return { feeDue, grossFeeDue, sponsorshipAmount: bursaryAmount, bursaryAmount, totalPaid, balance: feeDue === null ? null : Math.max(0, feeDue - totalPaid), term: structure ? `${structure.term} ${structure.academicYear}` : null }
+  return { feeDue, grossFeeDue, currentPlanAmount, sponsorshipAmount: bursaryAmount, bursaryAmount, totalPaid, balance: feeDue === null ? null : Math.max(0, feeDue - totalPaid), term: structure ? `${structure.term} ${structure.academicYear}` : null }
 }
 
 function addFinanceAudit(data, request, action, recordType, recordId, detail = '') { data.financeAudit ??= []; data.financeAudit.unshift({ id:`finance-audit-${Date.now()}-${Math.random().toString(36).slice(2,7)}`, action, recordType, recordId, detail, by:request.account.name, role:request.account.role, createdAt:new Date().toISOString() }) }
@@ -965,7 +973,8 @@ function receiptForPrint(data, receipt, servedBy) {
   let allocations = Array.isArray(receipt.allocations) && receipt.allocations.length ? receipt.allocations : []
   if (!allocations.length) {
     const historicalBalance = learner ? currentFeeSummary(data, learner).importedBalance : false
-    const arrearsAmount = historicalBalance && balanceBeforePayment !== null ? Math.min(Number(receipt.amount || 0), Math.max(0, balanceBeforePayment)) : 0
+    const feePlanAmount = learner ? currentFeePlanAmount(data, learner) : null
+    const arrearsAmount = historicalBalance && balanceBeforePayment !== null ? Math.min(Number(receipt.amount || 0), automaticArrearsDue(balanceBeforePayment, feePlanAmount)) : 0
     const remainder = Math.max(0, Number(receipt.amount || 0) - arrearsAmount)
     allocations = [...(arrearsAmount > 0 ? [{ voteHead:'Arrears', amount:arrearsAmount, automatic:true }] : []), ...(remainder > 0 ? [{ voteHead:'Tuition / Boarding fees', amount:remainder }] : [])]
   }
@@ -2735,7 +2744,7 @@ const server = createServer(async (request, response) => {
       if (!paymentMethod || !paymentReference || !receivedAccount) return send(response, 400, { error: 'Select a valid payment channel and enter the payment reference.' })
       if (data.receipts.some(receipt => String(receipt.paymentMethod || '').toLowerCase() === paymentMethod.toLowerCase() && String(receipt.paymentReference || '').toLowerCase() === paymentReference.toLowerCase())) return send(response, 409, { error: 'This payment reference has already been confirmed. Check the saved receipts before recording it again.' })
       const financeBefore = currentFeeSummary(data, learner)
-      const arrearsDue = automaticArrearsDue(financeBefore.balance)
+      const arrearsDue = automaticArrearsDue(financeBefore.balance, financeBefore.currentPlanAmount)
       const arrearsApplied = Math.min(amount, arrearsDue)
       const allowedVoteHeads = new Set(configuredReceiptVoteHeads(data))
       const manualAllocations = (Array.isArray(input.allocations) ? input.allocations : []).map(item => ({ voteHead:text(item.voteHead,80), amount:Number(item.amount), note:text(item.note,100) })).filter(item => allowedVoteHeads.has(item.voteHead) && Number.isFinite(item.amount) && item.amount > 0)

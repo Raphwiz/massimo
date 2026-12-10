@@ -1,5 +1,8 @@
-// Use the outstanding balance before this receipt, not the fee plan or payment amount.
-export function automaticArrearsDue(balance) {
+// Arrears are the portion of the outstanding balance above the learner's current fee plan.
+export function automaticArrearsDue(balance, feePlanAmount) {
   const outstanding = Number(balance)
-  return Number.isFinite(outstanding) ? Math.max(0, Math.round((outstanding - 20800) * 100) / 100) : 0
+  const threshold = Number(feePlanAmount)
+  return feePlanAmount !== null && feePlanAmount !== undefined && feePlanAmount !== '' && Number.isFinite(outstanding) && Number.isFinite(threshold) && threshold >= 0
+    ? Math.max(0, Math.round((outstanding - threshold) * 100) / 100)
+    : 0
 }
