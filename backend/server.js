@@ -757,11 +757,14 @@ async function createBoarderListPdf(data, grade = '') {
   document.end()
   return finished
 }
-async function createDefaulterListPdf(data, className = '') {
-  const rows = data.admissions
-    .map(learner => ({ learner, finance: currentFeeSummary(data, learner) }))
-    .filter(({ learner, finance }) => (!className || (learner.placement?.className || learner.grade) === className) && Number(finance.balance || 0) > 0)
-    .sort((a, b) => a.learner.learnerName.localeCompare(b.learner.learnerName))
+function filteredDefaulterRows(data,{className='',paymentFilter='all',minimumBalance=0,sortBy='balance-desc'}={}) {
+  const minimum=Math.max(0,Number(minimumBalance)||0)
+  const rows=data.admissions.map(learner=>({learner,finance:currentFeeSummary(data,learner)})).filter(({learner,finance})=>(!className||(learner.placement?.className||learner.grade)===className)&&Number(finance.balance||0)>0&&Number(finance.balance||0)>=minimum).filter(({finance})=>paymentFilter==='attempted'?Number(finance.totalPaid||0)>0:paymentFilter==='none'?Number(finance.totalPaid||0)===0:true)
+  return rows.sort((a,b)=>sortBy==='balance-asc'?Number(a.finance.balance)-Number(b.finance.balance):sortBy==='paid-desc'?Number(b.finance.totalPaid||0)-Number(a.finance.totalPaid||0)||Number(b.finance.balance)-Number(a.finance.balance):sortBy==='name'?a.learner.learnerName.localeCompare(b.learner.learnerName):Number(b.finance.balance)-Number(a.finance.balance))
+}
+async function createDefaulterListPdf(data, options = {}) {
+  const {className='',paymentFilter='all',minimumBalance=0,sortBy='balance-desc'}=options
+  const rows = filteredDefaulterRows(data,{className,paymentFilter,minimumBalance,sortBy})
   let crest = null
   try { crest = await readFile(crestPath) } catch { /* The report remains usable if the crest asset is unavailable. */ }
   const chunks = []; const document = new PDFDocument({ size: 'A4', margin: 42, bufferPages: true, autoFirstPage: false })
@@ -769,7 +772,8 @@ async function createDefaulterListPdf(data, className = '') {
   const finished = new Promise((resolve, reject) => { document.on('end', () => resolve(Buffer.concat(chunks))); document.on('error', reject) })
   const generated = new Intl.DateTimeFormat('en-KE', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Nairobi' }).format(new Date())
   const total = rows.reduce((sum, item) => sum + Number(item.finance.balance || 0), 0)
-  const reportClass = className || 'ALL CLASSES'
+  const effortLabel=paymentFilter==='attempted'?'PAYMENT ATTEMPTED':paymentFilter==='none'?'NO PAYMENT ATTEMPT':'ALL PAYMENT STATUSES'
+  const reportClass = `${className || 'ALL CLASSES'} · ${effortLabel}${Number(minimumBalance)>0?` · KES ${Number(minimumBalance).toLocaleString('en-KE')}+`:''}`
   let y = 0
   const startPage = () => {
     document.addPage()
@@ -2054,12 +2058,23 @@ const server = createServer(async (request, response) => {
       await saveData(data);
       return send(response, 200, item);
     }
+    if (request.method === 'GET' && url.pathname === '/api/finance/defaulters/workbook') {
+      const className=text(url.searchParams.get('className'),80);const paymentFilter=['all','attempted','none'].includes(url.searchParams.get('paymentFilter'))?url.searchParams.get('paymentFilter'):'all';const minimumBalance=Math.max(0,Number(url.searchParams.get('minimumBalance'))||0);const sortBy=['balance-desc','balance-asc','paid-desc','name'].includes(url.searchParams.get('sortBy'))?url.searchParams.get('sortBy'):'balance-desc';const rows=filteredDefaulterRows(data,{className,paymentFilter,minimumBalance,sortBy})
+      const workbook=new ExcelJS.Workbook();workbook.creator='St. Dorothy School Massimo';const sheet=workbook.addWorksheet('Filtered defaulters');sheet.columns=[{width:27},{width:18},{width:24},{width:25},{width:18},{width:15},{width:15},{width:18},{width:15}]
+      try{const crest=workbook.addImage({buffer:await readFile(crestPath),extension:'png'});sheet.addImage(crest,{tl:{col:0,row:0},ext:{width:52,height:52}})}catch{}
+      sheet.mergeCells('B1:I1');sheet.getCell('B1').value="ST. DOROTHY'S SCHOOL MASSIMO";sheet.getCell('B1').font={bold:true,size:16,color:{argb:'173662'}};sheet.mergeCells('B2:I2');sheet.getCell('B2').value=`Filtered outstanding fee balances · ${className||'Entire school'} · ${paymentFilter==='attempted'?'Payment attempted':paymentFilter==='none'?'No payment attempt':'All payment statuses'}${minimumBalance?` · KES ${minimumBalance.toLocaleString('en-KE')}+`:''}`;sheet.mergeCells('B3:I3');sheet.getCell('B3').value=`Generated ${new Intl.DateTimeFormat('en-KE',{dateStyle:'medium',timeStyle:'short',timeZone:'Africa/Nairobi'}).format(new Date())} · ${rows.length} learners · Total KES ${rows.reduce((sum,item)=>sum+Number(item.finance.balance||0),0).toLocaleString('en-KE')}`
+      sheet.getRow(5).values=['Learner','Admission number','Class','Guardian','Phone','Fee due','Paid','Payment effort','Balance'];sheet.getRow(5).font={bold:true,color:{argb:'FFFFFF'}};sheet.getRow(5).fill={type:'pattern',pattern:'solid',fgColor:{argb:'1D5EAA'}};rows.forEach(({learner,finance})=>sheet.addRow([learner.learnerName,learner.admissionNumber,learner.placement?.className||learner.grade,learner.guardianName,learner.guardianPhone,Number(finance.feeDue||0),Number(finance.totalPaid||0),Number(finance.totalPaid||0)>0?'Attempted':'Not attempted',Number(finance.balance||0)]));sheet.views=[{state:'frozen',ySplit:5}];sheet.autoFilter='A5:I5';['F','G','I'].forEach(column=>sheet.getColumn(column).numFmt='KES #,##0')
+      const bytes=await workbook.xlsx.writeBuffer();response.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="st_dorothy_filtered_defaulters.xlsx"','Cache-Control':'no-store'});return response.end(Buffer.from(bytes))
+    }
     if (
       request.method === "GET" &&
       url.pathname === "/api/finance/defaulters/pdf"
     ) {
       const className = text(url.searchParams.get("className"), 80);
-      const pdf = await createDefaulterListPdf(data, className);
+      const paymentFilter = ['all','attempted','none'].includes(url.searchParams.get('paymentFilter')) ? url.searchParams.get('paymentFilter') : 'all';
+      const minimumBalance = Math.max(0,Number(url.searchParams.get('minimumBalance'))||0);
+      const sortBy = ['balance-desc','balance-asc','paid-desc','name'].includes(url.searchParams.get('sortBy')) ? url.searchParams.get('sortBy') : 'balance-desc';
+      const pdf = await createDefaulterListPdf(data, {className,paymentFilter,minimumBalance,sortBy});
       const fileName = `st_dorothy_defaulters_${safePdfName(className || "all_classes")}.pdf`;
       response.writeHead(200, {
         "Content-Type": "application/pdf",

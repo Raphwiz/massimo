@@ -159,8 +159,8 @@ export const getCashbook = () => request('/api/finance/cashbook')
 export const createCashbookEntry = (entry) => request('/api/finance/cashbook', { method:'POST', body:JSON.stringify(entry) })
 export const getBankDeposits = () => request('/api/finance/bank-deposits')
 export const createBankDeposit = (deposit) => request('/api/finance/bank-deposits', { method:'POST', body:JSON.stringify(deposit) })
-export const financeOperationsWorkbookUrl = (className='', report='all') => `${typeof window!=='undefined'&&['localhost','127.0.0.1'].includes(window.location.hostname)?'http://127.0.0.1:8787':''}/api/finance/operations-workbook?className=${encodeURIComponent(className)}&report=${encodeURIComponent(report)}`
-export const defaulterListPdfUrl = (className='') => `${typeof window!=='undefined'&&['localhost','127.0.0.1'].includes(window.location.hostname)?'http://127.0.0.1:8787':''}/api/finance/defaulters/pdf?className=${encodeURIComponent(className)}`
+export const financeOperationsWorkbookUrl = (className='', report='all', filters={}) => { const query=new URLSearchParams({className,report,...filters}); const path=report==='defaulters'?'/api/finance/defaulters/workbook':'/api/finance/operations-workbook'; return `${typeof window!=='undefined'&&['localhost','127.0.0.1'].includes(window.location.hostname)?'http://127.0.0.1:8787':''}${path}?${query}` }
+export const defaulterListPdfUrl = (className='', filters={}) => { const query=new URLSearchParams({className,...filters}); return `${typeof window!=='undefined'&&['localhost','127.0.0.1'].includes(window.location.hostname)?'http://127.0.0.1:8787':''}/api/finance/defaulters/pdf?${query}` }
 export const expensesPdfUrl = () => `${typeof window!=='undefined'&&['localhost','127.0.0.1'].includes(window.location.hostname)?'http://127.0.0.1:8787':''}/api/finance/expenses/pdf`
 export const expensesWorkbookUrl = () => `${typeof window!=='undefined'&&['localhost','127.0.0.1'].includes(window.location.hostname)?'http://127.0.0.1:8787':''}/api/finance/expenses/workbook`
 export const getFeeStatement = (admissionId) => request(`/api/finance/statements/${encodeURIComponent(admissionId)}`)
