@@ -74,6 +74,7 @@ const seedData = {
   timetableEntries: [],
   lessonPlans: [],
   attendanceRecords: [],
+  attendanceFollowUps: [],
   assessments: [],
   assessmentMarks: [],
   feeStructures: [],
@@ -261,6 +262,7 @@ function routeRoles(method, path) {
   if (path === '/api/headteacher/academics') return ['headteacher']
   if (path === '/api/headteacher/learners') return ['headteacher']
   if (path === '/api/headteacher/attendance') return ['headteacher']
+  if (path === '/api/attendance-watchlist' || path.startsWith('/api/attendance-watchlist/')) return ['headteacher', 'secretary']
   if (path === '/api/teacher/dashboard') return ['teacher']
   if (path === '/api/system-admin/go-live') return ['system-admin']
   if (path === '/api/system-admin/website-settings') return ['system-admin']
@@ -577,6 +579,51 @@ const standardFeePlans = [
   ...['Grade 4','Grade 5','Grade 6','Grade 7','Grade 8','Grade 9'].flatMap(grade => ['Term 1','Term 2','Term 3'].flatMap(term => [{grade,residency:'Day scholar',term,amount:13500},{grade,residency:'Boarder',term,amount:20800}]))
 ]
 
+function isActiveLearner(learner) {
+  return learner?.exit?.status !== 'Exited' && learner?.completionStatus !== 'Completed / Alumni'
+}
+
+function checkpointDates(data, todayText = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Nairobi' })) {
+  const [year, month, day] = todayText.split('-').map(Number)
+  const cursor = new Date(Date.UTC(year, month - 1, day))
+  const closures = new Set((data.calendarEvents || []).filter(event => /holiday|closed|closure|break/i.test(`${event.title || ''} ${event.detail || ''} ${event.description || ''}`)).map(event => event.date))
+  while (cursor.getUTCDay() !== 5) cursor.setUTCDate(cursor.getUTCDate() - 1)
+  const weeks = []
+  for (let attempts = 0; weeks.length < 2 && attempts < 8; attempts += 1) {
+    const friday = cursor.toISOString().slice(0, 10)
+    const mondayDate = new Date(cursor); mondayDate.setUTCDate(mondayDate.getUTCDate() - 4)
+    const monday = mondayDate.toISOString().slice(0, 10)
+    if (!closures.has(monday) && !closures.has(friday)) weeks.unshift([monday, friday])
+    cursor.setUTCDate(cursor.getUTCDate() - 7)
+  }
+  return weeks.flat()
+}
+
+function attendanceWatchlist(data) {
+  data.attendanceFollowUps ??= []
+  const dates = checkpointDates(data)
+  const active = data.admissions.filter(isActiveLearner)
+  const classes = [...new Set(active.map(item => item.placement?.className || item.grade).filter(Boolean))]
+  const incompleteRegisters = []
+  for (const className of classes) {
+    const enrolled = active.filter(item => (item.placement?.className || item.grade) === className)
+    for (const date of dates) {
+      const marked = new Set(data.attendanceRecords.filter(item => item.className === className && item.date === date).map(item => item.admissionId)).size
+      if (marked < enrolled.length) incompleteRegisters.push({ className, date, marked, enrolled: enrolled.length, missing: enrolled.length - marked })
+    }
+  }
+  const watchlist = active.map(learner => {
+    const records = dates.map(date => data.attendanceRecords.find(item => item.admissionId === learner.id && item.date === date)).filter(Boolean)
+    const absentDates = records.filter(item => item.status === 'Absent').map(item => item.date)
+    const complete = dates.length === 4 && records.length === 4
+    const severity = complete && absentDates.length === 4 ? 'Flagged' : absentDates.length >= 2 ? 'Early warning' : ''
+    if (!severity) return null
+    const followUp = data.attendanceFollowUps.find(item => item.admissionId === learner.id && item.checkpointKey === dates.join('|'))
+    return { admissionId: learner.id, learnerName: learner.learnerName, admissionNumber: learner.admissionNumber, className: learner.placement?.className || learner.grade, guardianName: learner.guardianName || '', guardianPhone: learner.guardianPhone || '', checkpointDates: dates, absentDates, complete, severity, followUp: followUp || null }
+  }).filter(Boolean).sort((a, b) => (a.severity === b.severity ? a.learnerName.localeCompare(b.learnerName) : a.severity === 'Flagged' ? -1 : 1))
+  return { checkpointDates: dates, watchlist, incompleteRegisters }
+}
+
 function placementSuggestions(data, academicYear) {
   const activeClasses = data.schoolClasses.filter(item => item.status === 'Active' && item.academicYear === academicYear)
   const occupancy = new Map(activeClasses.map(item => [item.id, 0]))
@@ -586,11 +633,12 @@ function placementSuggestions(data, academicYear) {
     if (schoolClass) occupancy.set(schoolClass.id, (occupancy.get(schoolClass.id) || 0) + 1)
   }
   const byPhone = new Map()
-  for (const learner of data.admissions) {
+  for (const learner of data.admissions.filter(isActiveLearner)) {
     const phone = normalisePhone(learner.guardianPhone)
     if (phone) byPhone.set(phone, [...(byPhone.get(phone) || []), learner])
   }
   const unplaced = data.admissions
+    .filter(isActiveLearner)
     .filter(learner => !learner.placement && learner.completionStatus !== 'Completed / Alumni')
     .sort((a, b) => `${a.grade}|${a.learnerName}`.localeCompare(`${b.grade}|${b.learnerName}`))
   return unplaced.map(learner => {
@@ -618,6 +666,11 @@ function feePlanForPlacement(data, application, schoolClass, term) {
 }
 
 function currentFeeSummary(data, application) {
+  if (application.exit?.status === 'Exited' && Number.isFinite(Number(application.exit.balanceAtExit))) {
+    const totalPaid = data.receipts.filter(receipt => receipt.admissionId === application.id).reduce((total, receipt) => total + Number(receipt.amount || 0), 0)
+    const paidAfterExit = Math.max(0, totalPaid - Number(application.exit.receiptsTotalAtExit || 0))
+    return { feeDue: Number(application.exit.feeDueAtExit ?? application.exit.balanceAtExit), grossFeeDue: Number(application.exit.grossFeeDueAtExit ?? application.exit.balanceAtExit), currentPlanAmount: Number(application.exit.currentPlanAmount || 0), sponsorshipAmount: Number(application.exit.sponsorshipAmount || 0), bursaryAmount: Number(application.exit.sponsorshipAmount || 0), totalPaid, balance: Math.max(0, Number(application.exit.balanceAtExit) - paidAfterExit), term: `Exited ${application.exit.effectiveDate}`, exited: true }
+  }
   const placement = application.placement
   const currentPlanAmount = currentFeePlanAmount(data, application)
   const sponsorships = (data.feeAdjustments || []).filter(item => item.admissionId === application.id && item.type === 'Sponsorship' && item.status !== 'Reversed')
@@ -652,8 +705,8 @@ function academicPeriodForClient(data) {
 function academicPeriodReadiness(data, academicYear, term) {
   const activeClasses = data.schoolClasses.filter(item => item.academicYear === academicYear && item.status === 'Active')
   const classNames = new Set(activeClasses.map(item => item.className))
-  const placedLearners = data.admissions.filter(item => item.placement?.academicYear === academicYear && classNames.has(item.placement.className))
-  const learnersOutsidePeriod = data.admissions.filter(item => !item.placement || item.placement.academicYear !== academicYear || !classNames.has(item.placement.className))
+  const placedLearners = data.admissions.filter(item => isActiveLearner(item) && item.placement?.academicYear === academicYear && classNames.has(item.placement.className))
+  const learnersOutsidePeriod = data.admissions.filter(item => isActiveLearner(item) && (!item.placement || item.placement.academicYear !== academicYear || !classNames.has(item.placement.className)))
   const feePlans = data.feeStructures.filter(item => item.academicYear === academicYear && item.term === term)
   const teacherAssignments = data.teacherAssignments.filter(item => item.academicYear === academicYear)
   const activeSponsorships = (data.feeAdjustments || []).filter(item => item.type === 'Sponsorship' && item.status !== 'Reversed')
@@ -723,7 +776,7 @@ async function createClassListPdf(data, schoolClass) {
   return finished
 }
 async function createBoarderListPdf(data, grade = '') {
-  const learners = data.admissions.filter(item => (item.residency || 'Day scholar') === 'Boarder' && (!grade || item.grade === grade)).slice().sort((a, b) => `${a.placement?.className || a.grade}|${a.learnerName}`.localeCompare(`${b.placement?.className || b.grade}|${b.learnerName}`))
+  const learners = data.admissions.filter(item => isActiveLearner(item) && (item.residency || 'Day scholar') === 'Boarder' && (!grade || item.grade === grade)).slice().sort((a, b) => `${a.placement?.className || a.grade}|${a.learnerName}`.localeCompare(`${b.placement?.className || b.grade}|${b.learnerName}`))
   let crest = null
   try { crest = await readFile(crestPath) } catch { /* The report remains usable if the crest asset is unavailable. */ }
   const chunks = []; const document = new PDFDocument({ size: 'A4', margin: 42, bufferPages: true, autoFirstPage: false })
@@ -1250,21 +1303,21 @@ const server = createServer(async (request, response) => {
       const activeClasses = data.schoolClasses.filter(item => item.status === 'Active')
       const activeStaff = data.staff.filter(item => item.employmentStatus !== 'Inactive')
       const classAttendance = activeClasses.map(schoolClass => {
-        const enrolled = data.admissions.filter(item => item.placement?.className === schoolClass.className).length
+        const enrolled = data.admissions.filter(item => isActiveLearner(item) && item.placement?.className === schoolClass.className).length
         const records = data.attendanceRecords.filter(item => item.className === schoolClass.className && item.date === today)
         const present = records.filter(item => item.status === 'Present' || item.status === 'Late').length
         return { className: schoolClass.className, enrolled, marked: records.length, present, percentage: enrolled ? Math.round(present / enrolled * 100) : null }
       })
       const staffRecords = data.staffAttendance.filter(item => item.date === today)
       const assessmentProgress = data.assessments.map(assessment => {
-        const enrolled = data.admissions.filter(item => item.placement?.className === assessment.className).length
+        const enrolled = data.admissions.filter(item => isActiveLearner(item) && item.placement?.className === assessment.className).length
         const marks = data.assessmentMarks.filter(item => item.assessmentId === assessment.id)
         return { id: assessment.id, title: assessment.title, className: assessment.className, subjectName: assessment.subjectName, enrolled, entered: marks.length, missing: Math.max(0, enrolled - marks.length) }
       })
-      return send(response, 200, { today, learners: data.admissions.length, staff: activeStaff.length, activeClasses: activeClasses.length, pendingAdmissions: data.admissions.filter(item => !item.placement || item.placement.decision !== 'Confirmed').length, unassignedClasses: activeClasses.filter(item => !item.classTeacher).length, classAttendance, incompleteAttendance: classAttendance.filter(item => item.enrolled > 0 && item.marked < item.enrolled).length, staffAttendance: { present: staffRecords.filter(item => item.status === 'Present' || item.status === 'Late').length, marked: staffRecords.length, total: activeStaff.length }, assessments: assessmentProgress, marksMissing: assessmentProgress.reduce((sum, item) => sum + item.missing, 0), lessonPlans: { review: data.lessonPlans.filter(item => item.status === 'Ready for review').length, draft: data.lessonPlans.filter(item => item.status === 'Draft').length, published: data.lessonPlans.filter(item => item.status === 'Published').length }, pendingLeave: data.leaveRequests.filter(item => item.status === 'Pending').length, recentNotices: data.notices.filter(item => item.status === 'Published').slice(0, 4) })
+      return send(response, 200, { today, learners: data.admissions.filter(isActiveLearner).length, staff: activeStaff.length, activeClasses: activeClasses.length, pendingAdmissions: data.admissions.filter(item => isActiveLearner(item) && (!item.placement || item.placement.decision !== 'Confirmed')).length, unassignedClasses: activeClasses.filter(item => !item.classTeacher).length, classAttendance, incompleteAttendance: classAttendance.filter(item => item.enrolled > 0 && item.marked < item.enrolled).length, staffAttendance: { present: staffRecords.filter(item => item.status === 'Present' || item.status === 'Late').length, marked: staffRecords.length, total: activeStaff.length }, assessments: assessmentProgress, marksMissing: assessmentProgress.reduce((sum, item) => sum + item.missing, 0), lessonPlans: { review: data.lessonPlans.filter(item => item.status === 'Ready for review').length, draft: data.lessonPlans.filter(item => item.status === 'Draft').length, published: data.lessonPlans.filter(item => item.status === 'Published').length }, pendingLeave: data.leaveRequests.filter(item => item.status === 'Pending').length, recentNotices: data.notices.filter(item => item.status === 'Published').slice(0, 4) })
     }
     if (request.method === 'GET' && url.pathname === '/api/headteacher/academics') {
-      const assessments = data.assessments.map(assessment => { const enrolled = data.admissions.filter(item => item.placement?.className === assessment.className).length; const marks = data.assessmentMarks.filter(item => item.assessmentId === assessment.id); const percentages = marks.map(mark => Number(assessment.outOf) > 0 ? Number(mark.score || 0) / Number(assessment.outOf) * 100 : 0); return { ...assessment, enrolled, entered: marks.length, missing: Math.max(0, enrolled - marks.length), average: percentages.length ? Math.round(percentages.reduce((sum, value) => sum + value, 0) / percentages.length) : null } })
+      const assessments = data.assessments.map(assessment => { const enrolled = data.admissions.filter(item => isActiveLearner(item) && item.placement?.className === assessment.className).length; const marks = data.assessmentMarks.filter(item => item.assessmentId === assessment.id); const percentages = marks.map(mark => Number(assessment.outOf) > 0 ? Number(mark.score || 0) / Number(assessment.outOf) * 100 : 0); return { ...assessment, enrolled, entered: marks.length, missing: Math.max(0, enrolled - marks.length), average: percentages.length ? Math.round(percentages.reduce((sum, value) => sum + value, 0) / percentages.length) : null } })
       return send(response, 200, { assessments })
     }
     if (request.method === 'GET' && url.pathname === '/api/headteacher/learners') {
@@ -1274,7 +1327,22 @@ const server = createServer(async (request, response) => {
       }))
       return send(response, 200, learners)
     }
-    if (request.method === 'GET' && url.pathname === '/api/headteacher/attendance') { const date=text(url.searchParams.get('date'),10); const classes=data.schoolClasses.filter(item=>item.status==='Active').map(item=>item.className); const rows=classes.map(className=>{const enrolled=data.admissions.filter(item=>(item.placement?.className||item.grade)===className).length;const records=data.attendanceRecords.filter(item=>item.className===className&&(!date||item.date===date));const present=records.filter(item=>item.status==='Present').length;const late=records.filter(item=>item.status==='Late').length;const absent=records.filter(item=>item.status==='Absent').length;const excused=records.filter(item=>item.status==='Excused').length;return {className,enrolled,marked:records.length,present,late,absent,excused,percentage:enrolled?Math.round((present+late)/enrolled*100):null}});return send(response,200,{date,classes:rows}) }
+    if (request.method === 'GET' && url.pathname === '/api/headteacher/attendance') { const date=text(url.searchParams.get('date'),10); const classes=data.schoolClasses.filter(item=>item.status==='Active').map(item=>item.className); const rows=classes.map(className=>{const enrolled=data.admissions.filter(item=>isActiveLearner(item)&&(item.placement?.className||item.grade)===className).length;const records=data.attendanceRecords.filter(item=>item.className===className&&(!date||item.date===date));const present=records.filter(item=>item.status==='Present').length;const late=records.filter(item=>item.status==='Late').length;const absent=records.filter(item=>item.status==='Absent').length;const excused=records.filter(item=>item.status==='Excused').length;return {className,enrolled,marked:records.length,present,late,absent,excused,percentage:enrolled?Math.round((present+late)/enrolled*100):null}});return send(response,200,{date,classes:rows}) }
+    if (request.method === 'GET' && url.pathname === '/api/attendance-watchlist') return send(response, 200, attendanceWatchlist(data))
+    if (request.method === 'PUT' && url.pathname.startsWith('/api/attendance-watchlist/')) {
+      const admissionId = decodeURIComponent(url.pathname.slice('/api/attendance-watchlist/'.length))
+      const learner = data.admissions.find(item => item.id === admissionId && isActiveLearner(item))
+      if (!learner) return send(response, 404, { error: 'Active learner not found.' })
+      const input = await body(request)
+      const outcome = text(input.outcome, 60), note = text(input.note, 500)
+      const allowed = new Set(['Guardian contacted','Medical absence','Approved leave','Temporary absence','Possible transfer','Returned to school','Exit process started','Unable to reach guardian'])
+      if (!allowed.has(outcome)) return send(response, 400, { error: 'Choose a valid attendance follow-up outcome.' })
+      const key = checkpointDates(data).join('|')
+      const followUp = { id:`attendance-follow-up-${admissionId}-${Date.now()}`, admissionId, learnerName:learner.learnerName, checkpointKey:key, outcome, note, recordedBy:request.account.name, recordedAt:new Date().toISOString() }
+      data.attendanceFollowUps = [...(data.attendanceFollowUps || []).filter(item => !(item.admissionId === admissionId && item.checkpointKey === key)), followUp]
+      await saveData(data)
+      return send(response, 200, followUp)
+    }
     if (request.method === 'GET' && url.pathname === '/api/teacher/dashboard') {
       const teacherName = String(request.account.name || '').trim().toLowerCase()
       const assignments = data.teacherAssignments.filter(item => String(item.staffName || '').trim().toLowerCase() === teacherName)
@@ -1285,7 +1353,7 @@ const server = createServer(async (request, response) => {
         const classAssignments = assignments.filter(item => item.classId === schoolClass.id || item.className === schoolClass.className)
         return { ...schoolClass, subjects: [...new Set(classAssignments.map(item => item.subjectName).filter(Boolean))] }
       })
-      const learners = data.admissions.filter(item => assignedClassNames.has(item.placement?.className || item.grade)).map(item => ({ id: item.id, learnerName: item.learnerName, admissionNumber: item.admissionNumber, className: item.placement?.className || item.grade, residency: item.residency || 'Day scholar', medicalNotes: item.medicalNotes || item.medicalAllergyNotes || '', guardianPhone: item.guardianPhone || item.fatherPhone || item.motherPhone || '' }))
+      const learners = data.admissions.filter(item => isActiveLearner(item) && assignedClassNames.has(item.placement?.className || item.grade)).map(item => ({ id: item.id, learnerName: item.learnerName, admissionNumber: item.admissionNumber, className: item.placement?.className || item.grade, residency: item.residency || 'Day scholar', medicalNotes: item.medicalNotes || item.medicalAllergyNotes || '', guardianPhone: item.guardianPhone || item.fatherPhone || item.motherPhone || '' }))
       const now = new Date()
       const today = now.toLocaleDateString('en-CA', { timeZone: 'Africa/Nairobi' })
       const day = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'Africa/Nairobi' }).format(now)
@@ -1423,7 +1491,7 @@ const server = createServer(async (request, response) => {
         const teacherName = String(request.account.name || '').trim().toLowerCase()
         const assignedClasses = new Set(data.teacherAssignments.filter(item => String(item.staffName || '').trim().toLowerCase() === teacherName).map(item => item.className))
         data.schoolClasses.filter(item => String(item.classTeacher || '').trim().toLowerCase() === teacherName).forEach(item => assignedClasses.add(item.className))
-        return send(response, 200, data.admissions.filter(item => assignedClasses.has(item.placement?.className || item.grade)))
+        return send(response, 200, data.admissions.filter(item => isActiveLearner(item) && assignedClasses.has(item.placement?.className || item.grade)))
       }
       return send(response, 200, data.admissions)
     }
@@ -1505,7 +1573,7 @@ const server = createServer(async (request, response) => {
       const savedRecords = data.attendanceRecords.filter(item => item.className === className && item.date === date)
       const admissionById = new Map(data.admissions.map(item => [item.id, item]))
       const recordByAdmission = new Map(savedRecords.map(item => [item.admissionId, item]))
-      const records = data.admissions.filter(item => (item.placement?.className || item.grade) === className).slice().sort((a,b) => a.learnerName.localeCompare(b.learnerName)).map(learner => ({ admissionId: learner.id, learnerName: learner.learnerName, status: recordByAdmission.get(learner.id)?.status || 'Not marked', reason: recordByAdmission.get(learner.id)?.reason || '', markedAt: recordByAdmission.get(learner.id)?.markedAt || null }))
+      const records = data.admissions.filter(item => isActiveLearner(item) && (item.placement?.className || item.grade) === className).slice().sort((a,b) => a.learnerName.localeCompare(b.learnerName)).map(learner => ({ admissionId: learner.id, learnerName: learner.learnerName, status: recordByAdmission.get(learner.id)?.status || 'Not marked', reason: recordByAdmission.get(learner.id)?.reason || '', markedAt: recordByAdmission.get(learner.id)?.markedAt || null }))
       const workbook = new ExcelJS.Workbook()
       workbook.creator = 'St. Dorothy School Massimo'
       workbook.created = new Date()
@@ -1570,7 +1638,7 @@ const server = createServer(async (request, response) => {
       const schoolClass = data.schoolClasses.find(item => item.id === classId)
       if (!schoolClass) return send(response, 404, { error: 'Choose a valid class before downloading its list.' })
       if (request.account.role === 'teacher' && !data.teacherAssignments.some(item => item.classId === schoolClass.id && item.staffName === request.account.name)) return send(response, 403, { error: 'You can download class lists only for your assigned classes.' })
-      const learners = data.admissions.filter(item => item.placement?.className === schoolClass.className && item.placement?.academicYear === schoolClass.academicYear).slice().sort((a, b) => a.learnerName.localeCompare(b.learnerName))
+      const learners = data.admissions.filter(item => isActiveLearner(item) && item.placement?.className === schoolClass.className && item.placement?.academicYear === schoolClass.academicYear).slice().sort((a, b) => a.learnerName.localeCompare(b.learnerName))
       const classTeachers = [...new Set(data.teacherAssignments.filter(item => item.classId === schoolClass.id).map(item => item.staffName).filter(Boolean))]
       const teacherName = classTeachers.length ? classTeachers.join(', ') : 'Not assigned'
       const safeClass = schoolClass.className.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '')
@@ -1671,7 +1739,7 @@ const server = createServer(async (request, response) => {
       return send(response, 200, learners)
     }
     if (request.method === 'GET' && url.pathname === '/api/finance/defaulters') return send(response, 200, data.admissions.map(learner => ({ id:learner.id, learnerName:learner.learnerName, admissionNumber:learner.admissionNumber, className:learner.placement?.className || learner.grade, guardianName:learner.guardianName, guardianPhone:learner.guardianPhone, finance:currentFeeSummary(data, learner) })).filter(item => Number(item.finance.balance || 0) > 0).sort((a,b) => b.finance.balance - a.finance.balance))
-    if (request.method === 'GET' && url.pathname === '/api/finance/budget-summary') { const rows=data.feeStructures.map(structure=>{const residency=structure.residency||'Day scholar';const learners=data.admissions.filter(learner=>learner.grade===structure.grade&&(learner.residency||'Day scholar')===residency&&learner.placement?.academicYear===structure.academicYear&&learner.placement?.term===structure.term);const summaries=learners.map(learner=>currentFeeSummary(data,learner));return {id:structure.id,academicYear:structure.academicYear,term:structure.term,grade:structure.grade,residency,learnerCount:learners.length,feePerLearner:Number(structure.amount||0),grossExpected:Number(structure.amount||0)*learners.length,bursaryImpact:summaries.reduce((sum,item)=>sum+Number(item.bursaryAmount||0),0),netExpected:summaries.reduce((sum,item)=>sum+Number(item.feeDue||0),0),collected:summaries.reduce((sum,item)=>sum+Number(item.totalPaid||0),0),arrears:summaries.reduce((sum,item)=>sum+Number(item.balance||0),0)} }).filter(row=>row.learnerCount>0);return send(response,200,rows) }
+    if (request.method === 'GET' && url.pathname === '/api/finance/budget-summary') { const rows=data.feeStructures.map(structure=>{const residency=structure.residency||'Day scholar';const learners=data.admissions.filter(learner=>isActiveLearner(learner)&&learner.grade===structure.grade&&(learner.residency||'Day scholar')===residency&&learner.placement?.academicYear===structure.academicYear&&learner.placement?.term===structure.term);const summaries=learners.map(learner=>currentFeeSummary(data,learner));return {id:structure.id,academicYear:structure.academicYear,term:structure.term,grade:structure.grade,residency,learnerCount:learners.length,feePerLearner:Number(structure.amount||0),grossExpected:Number(structure.amount||0)*learners.length,bursaryImpact:summaries.reduce((sum,item)=>sum+Number(item.bursaryAmount||0),0),netExpected:summaries.reduce((sum,item)=>sum+Number(item.feeDue||0),0),collected:summaries.reduce((sum,item)=>sum+Number(item.totalPaid||0),0),arrears:summaries.reduce((sum,item)=>sum+Number(item.balance||0),0)} }).filter(row=>row.learnerCount>0);return send(response,200,rows) }
     if (request.method === 'GET' && url.pathname === '/api/finance/audit') return send(response,200,(data.financeAudit||[]).slice().sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt))))
     if (request.method === 'GET' && url.pathname === '/api/finance/approval-requests') { const items=(data.financeApprovals||[]).filter(item=>request.account.role==='headteacher'||item.requestedBy===request.account.name); return send(response,200,items.slice().sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)))) }
     if (request.method === 'GET' && url.pathname === '/api/finance/adjustments') return send(response,200,(data.feeAdjustments||[]).filter(item=>item.type==='Sponsorship').slice().sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt))))
@@ -2459,7 +2527,7 @@ const server = createServer(async (request, response) => {
       }
       const timestamp = new Date().toISOString()
       const records = entries.map(entry => {
-        const learner = data.admissions.find(application => application.id === text(entry.admissionId, 80) && (application.placement?.className || application.grade) === className)
+        const learner = data.admissions.find(application => isActiveLearner(application) && application.id === text(entry.admissionId, 80) && (application.placement?.className || application.grade) === className)
         const status = text(entry.status, 20)
         if (!learner || !attendanceStatuses.has(status)) return null
         return { id: `attendance-${date}-${learner.id}`, admissionId: learner.id, learnerName: learner.learnerName, className, date, status, reason: text(entry.reason, 120), markedAt: timestamp, markedBy: 'Teacher' }
@@ -2911,13 +2979,15 @@ const server = createServer(async (request, response) => {
       const decision = 'Confirmed'
       const admission = data.admissions.find(application => application.id === admissionId)
       if (!admission) return send(response, 404, { error: 'The selected admission application was not found.' })
+      if (!isActiveLearner(admission)) return send(response, 400, { error: 'Exited learners cannot be assigned to an active class. Re-admit the learner through an authorised process first.' })
       const academicYear = text(input.academicYear, 10)
       const schoolClass = data.schoolClasses.find(item => item.id === classId && item.academicYear === academicYear)
       if (!schoolClass || schoolClass.status !== 'Active') return send(response, 400, { error: 'Select an active class created for the chosen academic year.' })
       if (schoolClass.grade !== admission.grade) return send(response, 400, { error: `Choose a class set up for ${admission.grade}.` })
       const className = schoolClass.className
       const existing = data.classPlacements.find(placement => placement.admissionId === admissionId)
-      const occupied = data.classPlacements.filter(placement => placement.className === className && placement.admissionId !== admissionId && placement.decision !== 'Waitlisted').length
+      const activeIds = new Set(data.admissions.filter(isActiveLearner).map(item => item.id))
+      const occupied = data.classPlacements.filter(placement => activeIds.has(placement.admissionId) && placement.className === className && placement.admissionId !== admissionId && placement.decision !== 'Waitlisted').length
       if (decision !== 'Waitlisted' && occupied >= schoolClass.capacity) return send(response, 400, { error: `${className} is full. Choose another stream or waitlist the learner.` })
       const timestamp = new Date().toISOString()
       const placement = {
@@ -2951,6 +3021,24 @@ const server = createServer(async (request, response) => {
       addAccountAudit(data,'Learner fee plan assigned',request.account,`${updatedAdmission.learnerName} · ${className} · ${money(placement.feePlanAmount)} · ${placement.term} ${placement.academicYear}`)
       await saveData(data)
       return send(response, existing ? 200 : 201, { placement, admission: { ...updatedAdmission, finance:currentFeeSummary(data,updatedAdmission) }, classCapacity: schoolClass.capacity, classes: data.schoolClasses })
+    }
+
+    if (request.method === 'POST' && /^\/api\/admissions\/[^/]+\/exit$/.test(url.pathname)) {
+      const id = decodeURIComponent(url.pathname.split('/')[3])
+      const existing = data.admissions.find(application => application.id === id)
+      if (!existing) return send(response, 404, { error: 'Learner record not found.' })
+      if (!isActiveLearner(existing)) return send(response, 400, { error: 'This learner is already exited or recorded as an alumnus.' })
+      const input = await body(request)
+      const effectiveDate = text(input.effectiveDate, 10), reason = text(input.reason, 40)
+      const reasons = new Set(['Transferred','Graduated','Withdrawn','Deceased','Other'])
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate) || !reasons.has(reason)) return send(response, 400, { error: 'Choose a valid exit date and reason.' })
+      const finance = currentFeeSummary(data, existing)
+      const totalReceipts = data.receipts.filter(receipt => receipt.admissionId === id).reduce((total, receipt) => total + Number(receipt.amount || 0), 0)
+      const exited = { ...existing, status:'Exited', exit:{ status:'Exited', effectiveDate, reason, destinationSchool:text(input.destinationSchool,120), notes:text(input.notes,500), lastAttendanceDate:text(input.lastAttendanceDate,10), balanceAtExit:Number(finance.balance || 0), feeDueAtExit:Number(finance.feeDue || 0), grossFeeDueAtExit:Number(finance.grossFeeDue || 0), currentPlanAmount:Number(finance.currentPlanAmount || 0), sponsorshipAmount:Number(finance.sponsorshipAmount || 0), receiptsTotalAtExit:totalReceipts, recordedBy:request.account.name, recordedAt:new Date().toISOString() }, updatedAt:new Date().toISOString() }
+      data.admissions = data.admissions.map(application => application.id === id ? exited : application)
+      addAccountAudit(data, 'Learner exited', request.account, `${exited.learnerName} · ${reason} · effective ${effectiveDate} · closing balance ${money(finance.balance || 0)}`)
+      await saveData(data)
+      return send(response, 200, { ...exited, finance:currentFeeSummary(data,exited) })
     }
 
     if (request.method === 'PUT' && url.pathname.startsWith('/api/admissions/')) {
