@@ -605,10 +605,16 @@ function placementSuggestions(data, academicYear) {
 }
 
 function currentFeePlanAmount(data, application) {
+  if(application.placement?.feePlanAmount!==undefined&&application.placement?.feePlanAmount!==null&&Number.isFinite(Number(application.placement.feePlanAmount)))return Number(application.placement.feePlanAmount)
   const period = academicPeriodForClient(data)
   const residency = application.residency || 'Day scholar'
   const structure = data.feeStructures.find(item => item.grade === application.grade && (item.residency || 'Day scholar') === residency && item.academicYear === period.academicYear && item.term === period.term)
   return structure ? Number(structure.amount) : null
+}
+
+function feePlanForPlacement(data, application, schoolClass, term) {
+  const residency=application.residency||'Day scholar'
+  return data.feeStructures.find(item=>item.grade===schoolClass.grade&&(item.residency||'Day scholar')===residency&&item.academicYear===schoolClass.academicYear&&item.term===term)
 }
 
 function currentFeeSummary(data, application) {
@@ -628,10 +634,11 @@ function currentFeeSummary(data, application) {
   const residency = application.residency || 'Day scholar'
   const structure = data.feeStructures.find(item => item.grade === application.grade && (item.residency || 'Day scholar') === residency && item.academicYear === placement.academicYear && item.term === placement.term)
   const totalPaid = data.receipts.filter(receipt => receipt.admissionId === application.id).reduce((total, receipt) => total + Number(receipt.amount || 0), 0)
-  const grossFeeDue = structure ? Number(structure.amount) : null
+  const assignedFeePlanAmount=placement.feePlanAmount!==undefined&&placement.feePlanAmount!==null&&Number.isFinite(Number(placement.feePlanAmount))?Number(placement.feePlanAmount):null
+  const grossFeeDue = assignedFeePlanAmount ?? (structure ? Number(structure.amount) : null)
   const bursaryAmount = grossFeeDue === null ? 0 : sponsorshipAmount
   const feeDue = grossFeeDue === null ? null : Math.max(0, grossFeeDue - bursaryAmount)
-  return { feeDue, grossFeeDue, currentPlanAmount, sponsorshipAmount: bursaryAmount, bursaryAmount, totalPaid, balance: feeDue === null ? null : Math.max(0, feeDue - totalPaid), term: structure ? `${structure.term} ${structure.academicYear}` : null }
+  return { feeDue, grossFeeDue, currentPlanAmount, sponsorshipAmount: bursaryAmount, bursaryAmount, totalPaid, balance: feeDue === null ? null : Math.max(0, feeDue - totalPaid), term: grossFeeDue===null?null:`${placement.term} ${placement.academicYear}` }
 }
 
 function addFinanceAudit(data, request, action, recordType, recordId, detail = '') { data.financeAudit ??= []; data.financeAudit.unshift({ id:`finance-audit-${Date.now()}-${Math.random().toString(36).slice(2,7)}`, action, recordType, recordId, detail, by:request.account.name, role:request.account.role, createdAt:new Date().toISOString() }) }
@@ -2882,14 +2889,17 @@ const server = createServer(async (request, response) => {
       if (!/^\d{4}$/.test(academicYear) || !['Term 1', 'Term 2', 'Term 3'].includes(term)) return send(response, 400, { error: 'Choose a valid academic year and term.' })
       const suggestions = placementSuggestions(data, academicYear).filter(item => (!requestedIds.size || requestedIds.has(item.admissionId)) && item.classId)
       if (!suggestions.length) return send(response, 400, { error: 'There are no eligible learners with space available for automatic placement.' })
+      const planned=suggestions.map(suggestion=>{const learner=data.admissions.find(item=>item.id===suggestion.admissionId);const schoolClass=data.schoolClasses.find(item=>item.id===suggestion.classId);return {suggestion,learner,schoolClass,feePlan:learner&&schoolClass?feePlanForPlacement(data,learner,schoolClass,term):null}})
+      const missingPlans=planned.filter(item=>!item.feePlan)
+      if(missingPlans.length)return send(response,400,{error:`Set the ${term} ${academicYear} fee plan for ${[...new Set(missingPlans.map(item=>`${item.learner?.grade||'unknown grade'} ${item.learner?.residency||'Day scholar'}`))].join(', ')} before confirming these placements.`})
       const timestamp = new Date().toISOString()
-      const placements = suggestions.map((suggestion, index) => {
-        const learner = data.admissions.find(item => item.id === suggestion.admissionId)
-        return { id: `placement-${Date.now()}-${index + 1}`, admissionId: learner.id, admissionNumber: learner.admissionNumber, learnerName: learner.learnerName, requestedGrade: learner.grade, className: suggestion.className, academicYear, term, decision: 'Confirmed', assessmentResult: '', notes: `Placement assistant: ${suggestion.reason}`, assignedBy: request.account.name || 'School office', assignedAt: timestamp, updatedAt: timestamp }
+      const placements = planned.map(({suggestion,learner,feePlan}, index) => {
+        return { id: `placement-${Date.now()}-${index + 1}`, admissionId: learner.id, admissionNumber: learner.admissionNumber, learnerName: learner.learnerName, requestedGrade: learner.grade, className: suggestion.className, academicYear, term, decision: 'Confirmed', assessmentResult: '', notes: `Placement assistant: ${suggestion.reason}`, feePlanAmount:Number(feePlan.amount),feePlanResidency:feePlan.residency||'Day scholar',feePlanAssignedAt:timestamp, assignedBy: request.account.name || 'School office', assignedAt: timestamp, updatedAt: timestamp }
       })
       const placedIds = new Set(placements.map(item => item.admissionId))
       data.classPlacements = [...placements, ...data.classPlacements]
       data.admissions = data.admissions.map(item => { const placement = placements.find(next => next.admissionId === item.id); return placement ? { ...item, placement, status: `Placement confirmed · ${placement.className}`, updatedAt: timestamp } : item })
+      placements.forEach(placement=>addAccountAudit(data,'Learner fee plan assigned',request.account,`${placement.learnerName} · ${placement.className} · ${money(placement.feePlanAmount)} · ${placement.term} ${placement.academicYear}`))
       await saveData(data)
       return send(response, 201, { placed: placements.length, skipped: requestedIds.size ? requestedIds.size - placedIds.size : 0, placements })
     }
@@ -2927,6 +2937,9 @@ const server = createServer(async (request, response) => {
         updatedAt: timestamp
       }
       if (!placement.academicYear || !placement.term) return send(response, 400, { error: 'Academic year and term are required.' })
+      const feePlan=feePlanForPlacement(data,admission,schoolClass,placement.term)
+      if(!feePlan)return send(response,400,{error:`Set the ${placement.term} ${placement.academicYear} fee plan for ${admission.grade} ${admission.residency||'Day scholar'} before confirming this placement.`})
+      placement.feePlanAmount=Number(feePlan.amount);placement.feePlanResidency=feePlan.residency||'Day scholar';placement.feePlanAssignedAt=timestamp
       data.classPlacements = existing ? data.classPlacements.map(item => item.admissionId === admissionId ? placement : item) : [placement, ...data.classPlacements]
       const updatedAdmission = {
         ...admission,
@@ -2935,8 +2948,9 @@ const server = createServer(async (request, response) => {
         updatedAt: timestamp
       }
       data.admissions = data.admissions.map(item => item.id === admissionId ? updatedAdmission : item)
+      addAccountAudit(data,'Learner fee plan assigned',request.account,`${updatedAdmission.learnerName} · ${className} · ${money(placement.feePlanAmount)} · ${placement.term} ${placement.academicYear}`)
       await saveData(data)
-      return send(response, existing ? 200 : 201, { placement, admission: updatedAdmission, classCapacity: schoolClass.capacity, classes: data.schoolClasses })
+      return send(response, existing ? 200 : 201, { placement, admission: { ...updatedAdmission, finance:currentFeeSummary(data,updatedAdmission) }, classCapacity: schoolClass.capacity, classes: data.schoolClasses })
     }
 
     if (request.method === 'PUT' && url.pathname.startsWith('/api/admissions/')) {
