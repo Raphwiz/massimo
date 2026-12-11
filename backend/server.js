@@ -31,7 +31,7 @@ if (!isProduction) {
 }
 const sessionCookiePrefix = 'st_dorothy_portal_'
 const sessionDurationMs = 8 * 60 * 60 * 1000
-const sessionIdleTimeoutMs = 10 * 60 * 1000
+const sessionIdleTimeoutMs = 4 * 60 * 1000
 const sessions = new Map()
 const rateBuckets = new Map()
 const initialPortalPassword = process.env.INITIAL_PORTAL_PASSWORD || 'Dorothy@2026'
