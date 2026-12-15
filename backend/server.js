@@ -251,6 +251,7 @@ function sessionAccount(request, data) {
 
 function routeRoles(method, path) {
   if (path === '/api/webhooks/mpesa/sms-topup') return null
+  if (path === '/api/webhooks/blessedtexts/delivery') return null
   if ((method === 'GET' && ['/api/health', '/api/public/notices', '/api/calendar-events'].includes(path)) || (method === 'POST' && (path === '/api/auth/login' || path === '/api/auth/activate' || path === '/api/admission-enquiries'))) return null
   if (method === 'POST' && path === '/api/auth/logout') return ['system-admin', 'headteacher', 'secretary', 'teacher', 'bursar', 'parent']
   if (method === 'POST' && path === '/api/auth/activity') return ['system-admin', 'headteacher', 'secretary', 'teacher', 'bursar', 'parent']
@@ -405,6 +406,24 @@ async function sendBlessedText(phone, message) {
   const result = await providerResponse.json().catch(() => null)
   if (!providerResponse.ok || !Array.isArray(result) || !result[0] || result[0].status === false) throw new Error('BlessedTexts did not accept this message.')
   return result[0]
+}
+
+function smsDeliveryStatus(value) {
+  const status = String(value || '').toLowerCase()
+  if (/deliver|success|received/.test(status)) return 'Delivered'
+  if (/fail|reject|undeliver|expire|invalid|cancel/.test(status)) return 'Failed'
+  return 'Pending delivery'
+}
+
+function updateSmsMessageStatus(message) {
+  const deliveries = Array.isArray(message.deliveries) ? message.deliveries : []
+  message.delivered = deliveries.filter(item => item.status === 'Delivered').length
+  message.deliveryFailed = deliveries.filter(item => item.status === 'Failed').length
+  message.pendingDelivery = deliveries.filter(item => item.status === 'Pending delivery' || item.status === 'Accepted').length
+  if (message.delivered === message.count) message.status = 'Delivered'
+  else if (message.deliveryFailed === message.count) message.status = 'Delivery failed'
+  else if (message.delivered || message.deliveryFailed) message.status = 'Delivery in progress'
+  else if (message.accepted) message.status = 'Pending delivery'
 }
 
 function mpesaSmsTopupConfigured() {
@@ -1300,6 +1319,32 @@ const server = createServer(async (request, response) => {
         await saveData(data)
       }
       return send(response, 200, { ResultCode: 0, ResultDesc: 'Callback processed.' })
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/webhooks/blessedtexts/delivery') {
+      const suppliedToken = String(url.searchParams.get('token') || '')
+      const configuredToken = String(process.env.SMS_DELIVERY_CALLBACK_TOKEN || process.env.MPESA_CALLBACK_TOKEN || '')
+      if (!configuredToken || suppliedToken.length !== configuredToken.length || !timingSafeEqual(Buffer.from(suppliedToken), Buffer.from(configuredToken))) return send(response, 401, { error: 'Invalid callback token.' })
+      const input = await body(request)
+      const reports = Array.isArray(input) ? input : Array.isArray(input?.data) ? input.data : [input]
+      let updated = 0
+      for (const report of reports) {
+        const providerMessageId = text(report?.message_id || report?.messageId || report?.id || report?.sms_id, 160)
+        if (!providerMessageId) continue
+        for (const message of data.smsMessages) {
+          const delivery = Array.isArray(message.deliveries) && message.deliveries.find(item => item.providerMessageId === providerMessageId)
+          if (!delivery) continue
+          delivery.status = smsDeliveryStatus(report?.delivery_status || report?.status_desc || report?.status)
+          delivery.providerStatus = text(report?.delivery_status || report?.status_desc || report?.status || report?.status_code, 120)
+          delivery.updatedAt = new Date().toISOString()
+          updateSmsMessageStatus(message)
+          message.updatedAt = delivery.updatedAt
+          updated++
+          break
+        }
+      }
+      if (updated) await saveData(data)
+      return send(response, 200, { status: 'Callback acknowledged.', updated })
     }
 
     if (request.method === 'GET' && url.pathname === '/api/health') return send(response, 200, { status: 'ok' })
@@ -2824,7 +2869,9 @@ const server = createServer(async (request, response) => {
       const outcomes = await Promise.allSettled(selection.recipients.map(recipient => sendBlessedText(recipient.phone, content)))
       const accepted = outcomes.filter(item => item.status === 'fulfilled').length; const failed = outcomes.length - accepted
       if (failed) data.smsWallet.balance += failed * segments
-      message.status = failed ? (accepted ? 'Partially accepted' : 'Not accepted') : 'Accepted by gateway'; message.accepted = accepted; message.failed = failed; message.senderId = text(process.env.SMS_SENDER_ID, 11); message.updatedAt = new Date().toISOString()
+      message.status = failed ? (accepted ? 'Partially accepted' : 'Not accepted') : 'Pending delivery'; message.accepted = accepted; message.failed = failed; message.senderId = text(process.env.SMS_SENDER_ID, 11); message.updatedAt = new Date().toISOString()
+      message.deliveries = outcomes.map((outcome,index) => ({ providerMessageId: outcome.status === 'fulfilled' ? text(outcome.value?.message_id || outcome.value?.messageId || outcome.value?.id, 160) : '', phone: maskedPhone(selection.recipients[index].phone), status: outcome.status === 'fulfilled' ? 'Pending delivery' : 'Failed', providerStatus: outcome.status === 'fulfilled' ? text(outcome.value?.status_desc || outcome.value?.status_code || 'Accepted', 120) : 'Not accepted', updatedAt: message.updatedAt }))
+      updateSmsMessageStatus(message)
       data.accountAudit.unshift({ id: `audit-${Date.now()}`, action: 'SMS send requested', by: request.account.name, createdAt: message.updatedAt }); await saveData(data)
       return send(response, 201, message)
     }
