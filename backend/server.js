@@ -250,6 +250,7 @@ function sessionAccount(request, data) {
 }
 
 function routeRoles(method, path) {
+  if (path === '/api/webhooks/mpesa/sms-topup') return null
   if ((method === 'GET' && ['/api/health', '/api/public/notices', '/api/calendar-events'].includes(path)) || (method === 'POST' && (path === '/api/auth/login' || path === '/api/auth/activate' || path === '/api/admission-enquiries'))) return null
   if (method === 'POST' && path === '/api/auth/logout') return ['system-admin', 'headteacher', 'secretary', 'teacher', 'bursar', 'parent']
   if (method === 'POST' && path === '/api/auth/activity') return ['system-admin', 'headteacher', 'secretary', 'teacher', 'bursar', 'parent']
@@ -342,6 +343,11 @@ function normalisePhone(value) {
   return digits.replace(/^0(?=[17]\d{8}$)/, '254')
 }
 
+function maskedPhone(value) {
+  const phone = normalisePhone(value)
+  return phone.length >= 7 ? `${phone.slice(0, 5)}***${phone.slice(-3)}` : ''
+}
+
 function normalisePersonName(value) {
   return String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ')
 }
@@ -394,6 +400,44 @@ async function sendBlessedText(phone, message) {
   const result = await providerResponse.json().catch(() => null)
   if (!providerResponse.ok || !Array.isArray(result) || !result[0] || result[0].status === false) throw new Error('BlessedTexts did not accept this message.')
   return result[0]
+}
+
+function mpesaSmsTopupConfigured() {
+  return Boolean(process.env.MPESA_CONSUMER_KEY && process.env.MPESA_CONSUMER_SECRET && process.env.MPESA_SHORTCODE && process.env.MPESA_PASSKEY && process.env.MPESA_CALLBACK_TOKEN && process.env.PUBLIC_BASE_URL)
+}
+
+async function initiateSmsTopupStk({ amount, phoneNumber, reference }) {
+  if (!mpesaSmsTopupConfigured()) throw new Error('M-Pesa STK Push is not configured yet. Ask System Administration to complete the Daraja setup.')
+  const baseUrl = String(process.env.MPESA_API_BASE || 'https://api.safaricom.co.ke').replace(/\/$/, '')
+  const credentials = Buffer.from(`${process.env.MPESA_CONSUMER_KEY}:${process.env.MPESA_CONSUMER_SECRET}`).toString('base64')
+  const tokenResponse = await fetch(`${baseUrl}/oauth/v1/generate?grant_type=client_credentials`, { headers: { Authorization: `Basic ${credentials}` } })
+  const tokenResult = await tokenResponse.json().catch(() => null)
+  if (!tokenResponse.ok || !tokenResult?.access_token) throw new Error('Safaricom did not authorise the STK request. Check the live Daraja credentials.')
+  const timestamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)
+  const shortcode = String(process.env.MPESA_SHORTCODE).trim()
+  const callbackBase = String(process.env.PUBLIC_BASE_URL).replace(/\/$/, '')
+  const callbackToken = encodeURIComponent(String(process.env.MPESA_CALLBACK_TOKEN))
+  const requestBody = {
+    BusinessShortCode: shortcode,
+    Password: Buffer.from(`${shortcode}${process.env.MPESA_PASSKEY}${timestamp}`).toString('base64'),
+    Timestamp: timestamp,
+    TransactionType: String(process.env.MPESA_TRANSACTION_TYPE || 'CustomerBuyGoodsOnline'),
+    Amount: Math.round(amount),
+    PartyA: phoneNumber,
+    PartyB: shortcode,
+    PhoneNumber: phoneNumber,
+    CallBackURL: `${callbackBase}/api/webhooks/mpesa/sms-topup?token=${callbackToken}`,
+    AccountReference: reference.slice(0, 12),
+    TransactionDesc: 'School SMS credits'
+  }
+  const stkResponse = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, { method: 'POST', headers: { Authorization: `Bearer ${tokenResult.access_token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) })
+  const result = await stkResponse.json().catch(() => null)
+  if (!stkResponse.ok || result?.ResponseCode !== '0' || !result?.CheckoutRequestID) throw new Error(result?.errorMessage || result?.ResponseDescription || 'Safaricom did not accept the STK request.')
+  return result
+}
+
+function mpesaMetadata(callback) {
+  return Object.fromEntries((callback?.CallbackMetadata?.Item || []).filter(item => item?.Name).map(item => [item.Name, item.Value]))
 }
 
 function createPasswordHash(password, salt = randomBytes(16).toString('hex')) {
@@ -1205,6 +1249,50 @@ const server = createServer(async (request, response) => {
     if (accountsAdded || systemAdminAdded || feePlansAdded || cbcSubjectsAdded || academicPeriodAdded || receiptVoteHeadsAdded) await saveData(data)
     if (!requireAccess(request, response, data, url)) return
 
+    if (request.method === 'POST' && url.pathname === '/api/webhooks/mpesa/sms-topup') {
+      const suppliedToken = String(url.searchParams.get('token') || '')
+      const configuredToken = String(process.env.MPESA_CALLBACK_TOKEN || '')
+      if (!configuredToken || suppliedToken.length !== configuredToken.length || !timingSafeEqual(Buffer.from(suppliedToken), Buffer.from(configuredToken))) return send(response, 401, { error: 'Invalid callback token.' })
+      const input = await body(request)
+      const callback = input?.Body?.stkCallback
+      const checkoutRequestId = text(callback?.CheckoutRequestID, 120)
+      const topup = data.smsTopups.find(item => item.checkoutRequestId === checkoutRequestId)
+      if (!checkoutRequestId || !topup) return send(response, 200, { ResultCode: 0, ResultDesc: 'Callback acknowledged.' })
+      if (['Paid', 'Failed', 'Cancelled'].includes(topup.status)) return send(response, 200, { ResultCode: 0, ResultDesc: 'Callback already processed.' })
+      const resultCode = Number(callback.ResultCode)
+      if (resultCode !== 0) {
+        topup.status = resultCode === 1032 ? 'Cancelled' : 'Failed'
+        topup.resultCode = resultCode
+        topup.resultDescription = text(callback.ResultDesc, 200)
+        topup.updatedAt = new Date().toISOString()
+        data.accountAudit.unshift({ id: `audit-${Date.now()}`, action: `SMS STK ${topup.status.toLowerCase()}`, by: 'Safaricom callback', createdAt: topup.updatedAt })
+        await saveData(data)
+        return send(response, 200, { ResultCode: 0, ResultDesc: 'Callback processed.' })
+      }
+      const metadata = mpesaMetadata(callback)
+      const receipt = text(String(metadata.MpesaReceiptNumber || ''), 40)
+      const paidAmount = Number(metadata.Amount || 0)
+      if (!receipt || !Number.isFinite(paidAmount) || paidAmount < Number(topup.amountKes || 0)) {
+        topup.status = 'Review required'
+        topup.resultDescription = 'Payment callback did not contain the expected receipt and amount.'
+        topup.updatedAt = new Date().toISOString()
+        await saveData(data)
+        return send(response, 200, { ResultCode: 0, ResultDesc: 'Callback retained for review.' })
+      }
+      const duplicate = data.smsTopups.find(item => item.id !== topup.id && item.mpesaReceiptNumber === receipt && item.status === 'Paid')
+      if (!duplicate) {
+        data.smsWallet.balance = Number(data.smsWallet.balance || 0) + Number(topup.credits || 0)
+        topup.status = 'Paid'
+        topup.mpesaReceiptNumber = receipt
+        topup.paidAmountKes = paidAmount
+        topup.paidAt = new Date().toISOString()
+        topup.updatedAt = topup.paidAt
+        data.accountAudit.unshift({ id: `audit-${Date.now()}`, action: `SMS credits purchased: ${topup.credits} credits (${receipt})`, by: topup.createdBy || 'School office', createdAt: topup.paidAt })
+        await saveData(data)
+      }
+      return send(response, 200, { ResultCode: 0, ResultDesc: 'Callback processed.' })
+    }
+
     if (request.method === 'GET' && url.pathname === '/api/health') return send(response, 200, { status: 'ok' })
     if (request.method === 'GET' && url.pathname === '/api/academic-period') return send(response, 200, academicPeriodForClient(data))
     if (request.method === 'GET' && url.pathname === '/api/receipt-vote-heads') return send(response, 200, configuredReceiptVoteHeads(data))
@@ -1272,7 +1360,7 @@ const server = createServer(async (request, response) => {
       await saveData(data)
       return send(response, 200, { status: 'password updated' })
     }
-    if (request.method === 'GET' && url.pathname === '/api/system-admin/overview') return send(response, 200, { accounts: { total: data.accounts.length, active: data.accounts.filter(account => account.active !== false).length, pendingActivation: data.accounts.filter(account => account.activationExpiresAt && Date.parse(account.activationExpiresAt) > Date.now()).length }, integrations: [{ name: 'BlessedTexts SMS', configured: Boolean(process.env.BLESSEDTEXTS_API_KEY && process.env.SMS_SENDER_ID) }, { name: 'School email', configured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER) }], security: { secureCookies: isProduction, allowedOrigins: allowedOrigins.size, twoFactorAuthentication: false } })
+    if (request.method === 'GET' && url.pathname === '/api/system-admin/overview') return send(response, 200, { accounts: { total: data.accounts.length, active: data.accounts.filter(account => account.active !== false).length, pendingActivation: data.accounts.filter(account => account.activationExpiresAt && Date.parse(account.activationExpiresAt) > Date.now()).length }, integrations: [{ name: 'BlessedTexts SMS delivery', configured: Boolean(process.env.BLESSEDTEXTS_API_KEY && process.env.SMS_SENDER_ID), detail: 'API key and approved Sender ID' }, { name: 'M-Pesa SMS credit purchases', configured: mpesaSmsTopupConfigured(), detail: 'Daraja credentials, Till, passkey and callback token' }, { name: 'School email', configured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER), detail: 'SMTP host and account' }], security: { secureCookies: isProduction, allowedOrigins: allowedOrigins.size, twoFactorAuthentication: false } })
     if (request.method === 'GET' && url.pathname === '/api/finance/sponsorship-settings') return send(response,200,{standardAmount:Number(data.sponsorshipSettings?.standardAmount||2000)})
     if (request.method === 'GET' && url.pathname === '/api/system-admin/sponsorship-settings') return send(response,200,{standardAmount:Number(data.sponsorshipSettings?.standardAmount||2000)})
     if (request.method === 'PUT' && url.pathname === '/api/system-admin/sponsorship-settings') { const input=await body(request);const standardAmount=Number(input.standardAmount);if(!Number.isFinite(standardAmount)||standardAmount<=0||standardAmount>100000)return send(response,400,{error:'Enter a sponsorship amount between KES 1 and KES 100,000.'});data.sponsorshipSettings={standardAmount:Math.round(standardAmount),updatedAt:new Date().toISOString(),updatedBy:request.account.name};addAccountAudit(data,'Sponsorship setting updated',request.account,`Standard sponsorship changed to ${money(standardAmount)}`);await saveData(data);return send(response,200,data.sponsorshipSettings) }
@@ -1500,7 +1588,7 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === 'GET' && url.pathname === '/api/calendar-events') return send(response, 200, data.calendarEvents)
     if (request.method === 'GET' && url.pathname === '/api/sms') return send(response, 200, data.smsMessages)
-    if (request.method === 'GET' && url.pathname === '/api/sms/wallet') return send(response, 200, { balance: Number(data.smsWallet.balance || 0), pricePerCreditKes: Number(data.smsWallet.pricePerCreditKes || 0.8), senderId: text(process.env.SMS_SENDER_ID, 11) || '', gatewayConfigured: Boolean(process.env.BLESSEDTEXTS_API_KEY && process.env.SMS_SENDER_ID), topups: data.smsTopups.slice(0, 8) })
+    if (request.method === 'GET' && url.pathname === '/api/sms/wallet') return send(response, 200, { balance: Number(data.smsWallet.balance || 0), pricePerCreditKes: Number(data.smsWallet.pricePerCreditKes || 0.8), senderId: text(process.env.SMS_SENDER_ID, 11) || '', gatewayConfigured: Boolean(process.env.BLESSEDTEXTS_API_KEY && process.env.SMS_SENDER_ID), stkConfigured: mpesaSmsTopupConfigured(), topups: data.smsTopups.slice(0, 8).map(item => ({ ...item, phoneNumber: undefined, payerPhone: maskedPhone(item.phoneNumber) })) })
     if (request.method === 'GET' && url.pathname === '/api/admissions') {
       if (admissionNumbersAdded || schoolClassesAdded) await saveData(data)
       if (request.account.role === 'teacher') {
@@ -2699,13 +2787,22 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && url.pathname === '/api/sms/topups') {
-      const input = await body(request); const credits = Number(input.credits); const paymentReference = text(input.paymentReference, 80); const paymentChannel = text(input.paymentChannel, 40)
-      if (![100, 500, 1000, 2000, 5000].includes(credits) || !paymentReference || !paymentChannel) return send(response, 400, { error: 'Choose an SMS credit pack and enter the verified payment channel and reference.' })
-      if (data.smsTopups.some(item => item.paymentChannel.toLowerCase() === paymentChannel.toLowerCase() && item.paymentReference.toLowerCase() === paymentReference.toLowerCase())) return send(response, 409, { error: 'This SMS top-up payment reference has already been recorded.' })
+      const input = await body(request); const credits = Number(input.credits); const phoneNumber = normalisePhone(input.phoneNumber)
+      if (![100, 500, 1000, 2000, 5000].includes(credits) || !/^254[17]\d{8}$/.test(phoneNumber)) return send(response, 400, { error: 'Choose an SMS credit pack and enter a valid Safaricom M-Pesa number.' })
+      const recentPending = data.smsTopups.find(item => item.phoneNumber === phoneNumber && item.status === 'Waiting for payment' && Date.now() - Date.parse(item.createdAt) < 2 * 60 * 1000)
+      if (recentPending) return send(response, 409, { error: 'An STK prompt was recently sent to this number. Complete or cancel it before trying again.' })
       const amountKes = Math.round(credits * Number(data.smsWallet.pricePerCreditKes || 0.8) * 100) / 100
-      const topup = { id: `sms-topup-${Date.now()}`, credits, amountKes, paymentChannel, paymentReference, status: 'Awaiting payment confirmation', createdAt: new Date().toISOString(), createdBy: request.account.name }
-      data.smsTopups.unshift(topup); data.accountAudit.unshift({ id: `audit-${Date.now()}`, action: 'SMS top-up requested', by: request.account.name, createdAt: topup.createdAt }); await saveData(data)
-      return send(response, 201, { topup, balance: data.smsWallet.balance })
+      const topup = { id: `sms-topup-${Date.now()}-${randomBytes(3).toString('hex')}`, credits, amountKes, phoneNumber, payerPhone: maskedPhone(phoneNumber), paymentChannel: 'M-Pesa STK Push', status: 'Initiating', createdAt: new Date().toISOString(), createdBy: request.account.name }
+      data.smsTopups.unshift(topup); await saveData(data)
+      try {
+        const result = await initiateSmsTopupStk({ amount: amountKes, phoneNumber, reference: topup.id })
+        topup.status = 'Waiting for payment'; topup.checkoutRequestId = text(result.CheckoutRequestID, 120); topup.merchantRequestId = text(result.MerchantRequestID, 120); topup.customerMessage = text(result.CustomerMessage, 200); topup.updatedAt = new Date().toISOString()
+        data.accountAudit.unshift({ id:`audit-${Date.now()}`, action: `SMS STK prompt requested: ${credits} credits`, by: request.account.name, createdAt: topup.updatedAt }); await saveData(data)
+        return send(response, 201, { topup: { ...topup, phoneNumber: undefined }, balance: data.smsWallet.balance })
+      } catch (error) {
+        topup.status = 'Failed'; topup.resultDescription = text(error.message, 200); topup.updatedAt = new Date().toISOString(); await saveData(data)
+        throw error
+      }
     }
     if (request.method === 'POST' && url.pathname === '/api/sms') {
       const input = await body(request); const content = text(input.text, 480); const selection = smsRecipients(data, input); const segments = smsSegments(content); const credits = segments * selection.recipients.length
