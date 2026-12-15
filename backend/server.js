@@ -297,7 +297,7 @@ function routeRoles(method, path) {
   if (path === '/api/calendar-events') return ['secretary']
   if (path === '/api/school-classes') return method === 'GET' ? ['headteacher', 'secretary', 'teacher'] : ['headteacher', 'secretary']
   if (path.startsWith('/api/school-classes/')) return method === 'PUT' ? ['headteacher', 'secretary'] : ['headteacher']
-  if (path === '/api/class-placements' || path === '/api/class-placements/suggestions' || path === '/api/class-placements/auto-place') return ['headteacher', 'secretary']
+  if (path === '/api/class-placements' || path === '/api/class-placements/suggestions' || path === '/api/class-placements/advice' || path === '/api/class-placements/auto-place') return ['headteacher', 'secretary']
   if (path === '/api/class-lists/workbook' || path === '/api/class-lists/pdf') return ['secretary', 'teacher']
   if (path === '/api/staff-list/workbook') return ['secretary']
   if (path === '/api/staff') return ['headteacher', 'secretary']
@@ -650,6 +650,22 @@ function placementSuggestions(data, academicYear) {
     if (suggested) occupancy.set(suggested.id, (occupancy.get(suggested.id) || 0) + 1)
     return { admissionId: learner.id, learnerName: learner.learnerName, admissionNumber: learner.admissionNumber, grade: learner.grade, guardianPhone: learner.guardianPhone || '', classId: suggested?.id || '', className: suggested?.className || '', stream: suggested?.stream || '', occupancy: suggested ? occupancy.get(suggested.id) : 0, capacity: suggested?.capacity || 0, reason: suggested ? (siblingCandidate ? `Sibling stream match: ${suggested.stream}` : 'Lowest current class size') : 'No active class with available space' }
   })
+}
+
+function manualPlacementAdvice(data, admissionId, academicYear) {
+  const learner = data.admissions.find(item => item.id === admissionId && isActiveLearner(item))
+  if (!learner) return null
+  const activeIds = new Set(data.admissions.filter(isActiveLearner).map(item => item.id))
+  const occupancy = className => new Set(data.classPlacements.filter(item => activeIds.has(item.admissionId) && item.className === className && item.decision !== 'Waitlisted').map(item => item.admissionId)).size
+  const guardianPhone = normalisePhone(learner.guardianPhone)
+  const siblingStreams = new Set(data.admissions.filter(item => item.id !== learner.id && isActiveLearner(item) && guardianPhone && normalisePhone(item.guardianPhone) === guardianPhone).map(item => data.schoolClasses.find(schoolClass => schoolClass.className === item.placement?.className)?.stream).filter(Boolean))
+  const candidates = data.schoolClasses.filter(item => item.status === 'Active' && item.academicYear === academicYear && item.grade === learner.grade).map(schoolClass => {
+    const enrolled = occupancy(schoolClass.className)
+    const remaining = Math.max(0, Number(schoolClass.capacity || 0) - enrolled)
+    const siblingMatch = siblingStreams.has(schoolClass.stream)
+    return { id:schoolClass.id, className:schoolClass.className, grade:schoolClass.grade, academicYear:schoolClass.academicYear, capacity:Number(schoolClass.capacity || 0), enrolled, remaining, siblingMatch, eligible:remaining > 0, score:(siblingMatch ? 10000 : 0) + remaining * 100 - enrolled }
+  }).sort((a,b)=>Number(b.eligible)-Number(a.eligible)||b.score-a.score||a.className.localeCompare(b.className)).map((item,index)=>({ ...item, rank:index+1, recommendation:index===0&&item.eligible?'Best match':item.eligible?'Suitable':'Full', reason:!item.eligible?'Class is full':item.siblingMatch?`Sibling-stream match · ${item.remaining} spaces available`:`Lowest balanced occupancy · ${item.remaining} spaces available` }))
+  return { learner:{ id:learner.id, learnerName:learner.learnerName, admissionNumber:learner.admissionNumber, grade:learner.grade, guardianPhone:learner.guardianPhone || '' }, candidates, recommendedClassId:candidates.find(item=>item.eligible)?.id || '' }
 }
 
 function currentFeePlanAmount(data, application) {
@@ -2949,6 +2965,16 @@ const server = createServer(async (request, response) => {
       return send(response, 200, { academicYear, suggestions: placementSuggestions(data, academicYear) })
     }
 
+    if (request.method === 'GET' && url.pathname === '/api/class-placements/advice') {
+      const admissionId = text(url.searchParams.get('admissionId'), 80)
+      const academicYear = text(url.searchParams.get('academicYear'), 10)
+      if (!admissionId || !/^\d{4}$/.test(academicYear)) return send(response, 400, { error:'Choose an unplaced learner and a valid academic year.' })
+      const advice = manualPlacementAdvice(data, admissionId, academicYear)
+      if (!advice) return send(response, 404, { error:'The active learner could not be found.' })
+      if (data.classPlacements.some(item => item.admissionId === admissionId && item.decision === 'Confirmed')) return send(response, 400, { error:'This learner already has a confirmed placement. Use the class-transfer workflow instead.' })
+      return send(response, 200, advice)
+    }
+
     if (request.method === 'POST' && url.pathname === '/api/class-placements/auto-place') {
       const input = await body(request)
       const academicYear = text(input.academicYear, 10)
@@ -2989,6 +3015,12 @@ const server = createServer(async (request, response) => {
       const activeIds = new Set(data.admissions.filter(isActiveLearner).map(item => item.id))
       const occupied = data.classPlacements.filter(placement => activeIds.has(placement.admissionId) && placement.className === className && placement.admissionId !== admissionId && placement.decision !== 'Waitlisted').length
       if (decision !== 'Waitlisted' && occupied >= schoolClass.capacity) return send(response, 400, { error: `${className} is full. Choose another stream or waitlist the learner.` })
+      const requestedMode = text(input.placementMode, 40) || 'Manual'
+      const smartAdvice = requestedMode.startsWith('Smart-assisted') ? manualPlacementAdvice(data, admissionId, academicYear) : null
+      const recommendedClassId = smartAdvice?.recommendedClassId || ''
+      const smartOverride = Boolean(recommendedClassId && classId !== recommendedClassId)
+      const overrideReason = text(input.overrideReason, 300)
+      if (smartOverride && !overrideReason) return send(response, 400, { error:'Explain why the smart recommendation is being overridden.' })
       const timestamp = new Date().toISOString()
       const placement = {
         id: existing?.id || `placement-${Date.now()}`,
@@ -3002,6 +3034,9 @@ const server = createServer(async (request, response) => {
         decision,
         assessmentResult: text(input.assessmentResult, 120),
         notes: text(input.notes, 500),
+        placementMode: smartAdvice ? (smartOverride ? 'Smart-assisted override' : 'Smart-assisted recommendation') : 'Manual',
+        recommendedClassId,
+        overrideReason: smartOverride ? overrideReason : '',
         assignedBy: 'School office',
         assignedAt: existing?.assignedAt || timestamp,
         updatedAt: timestamp
@@ -3018,7 +3053,7 @@ const server = createServer(async (request, response) => {
         updatedAt: timestamp
       }
       data.admissions = data.admissions.map(item => item.id === admissionId ? updatedAdmission : item)
-      addAccountAudit(data,'Learner fee plan assigned',request.account,`${updatedAdmission.learnerName} · ${className} · ${money(placement.feePlanAmount)} · ${placement.term} ${placement.academicYear}`)
+      addAccountAudit(data,'Learner fee plan assigned',request.account,`${updatedAdmission.learnerName} · ${className} · ${money(placement.feePlanAmount)} · ${placement.term} ${placement.academicYear} · ${placement.placementMode}${placement.overrideReason?` · override: ${placement.overrideReason}`:''}`)
       await saveData(data)
       return send(response, existing ? 200 : 201, { placement, admission: { ...updatedAdmission, finance:currentFeeSummary(data,updatedAdmission) }, classCapacity: schoolClass.capacity, classes: data.schoolClasses })
     }

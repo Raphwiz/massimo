@@ -87,6 +87,7 @@ export const createInternalMessage = (message) => request('/api/internal-message
 export const getClassPlacements = () => request('/api/class-placements')
 export const saveClassPlacement = (placement) => request('/api/class-placements', { method: 'POST', body: JSON.stringify(placement) })
 export const getPlacementSuggestions = (academicYear) => request(`/api/class-placements/suggestions?academicYear=${encodeURIComponent(academicYear || '')}`)
+export const getManualPlacementAdvice = (admissionId, academicYear) => request(`/api/class-placements/advice?admissionId=${encodeURIComponent(admissionId || '')}&academicYear=${encodeURIComponent(academicYear || '')}`)
 export const autoPlaceLearners = (details) => request('/api/class-placements/auto-place', { method: 'POST', body: JSON.stringify(details) })
 export const getSchoolClasses = () => request('/api/school-classes')
 export const createSchoolClass = (schoolClass) => request('/api/school-classes', { method: 'POST', body: JSON.stringify(schoolClass) })
