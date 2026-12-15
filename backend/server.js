@@ -378,6 +378,11 @@ function smsRecipients(data, input) {
   const audience = text(input.audience, 12)
   const grade = text(input.grade, 24)
   const admissionId = text(input.admissionId, 100)
+  const customPhone = normalisePhone(input.phoneNumber)
+  if (audience === 'custom') {
+    if (!/^254[17]\d{8}$/.test(customPhone)) return { audience: 'Custom phone number', recipients: [] }
+    return { audience: `Custom number ${maskedPhone(customPhone)}`, recipients: [{ phone: customPhone, learnerName: '', guardianName: '', relationship: 'Custom recipient' }] }
+  }
   const learners = audience === 'learner' ? data.admissions.filter(item => item.id === admissionId) : audience === 'grade' ? data.admissions.filter(item => item.grade === grade) : data.admissions
   const contacts = new Map()
   for (const learner of learners) {
@@ -2810,7 +2815,7 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === 'POST' && url.pathname === '/api/sms') {
       const input = await body(request); const content = text(input.text, 480); const selection = smsRecipients(data, input); const segments = smsSegments(content); const credits = segments * selection.recipients.length
-      if (!content || !selection.recipients.length) return send(response, 400, { error: 'Choose a learner, grade, or parent group with at least one valid parent phone number.' })
+      if (!content || !selection.recipients.length) return send(response, 400, { error: 'Choose a learner, grade, parent group, or valid custom phone number.' })
       const message = { id: `sms-${Date.now()}`, audience: selection.audience, count: selection.recipients.length, text: content, segments, credits, status: 'Pending gateway setup', createdAt: new Date().toISOString(), createdBy: request.account.name }
       const gatewayConfigured = Boolean(process.env.BLESSEDTEXTS_API_KEY && process.env.SMS_SENDER_ID)
       if (!gatewayConfigured) return send(response, 409, { error: 'The school SMS service is not ready. Ask System Administration to complete the BlessedTexts and Sender ID setup first.' })
