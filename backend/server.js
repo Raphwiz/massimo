@@ -403,7 +403,9 @@ async function sendBlessedText(phone, message) {
 }
 
 function mpesaSmsTopupConfigured() {
-  return Boolean(process.env.MPESA_CONSUMER_KEY && process.env.MPESA_CONSUMER_SECRET && process.env.MPESA_SHORTCODE && process.env.MPESA_PASSKEY && process.env.MPESA_CALLBACK_TOKEN && process.env.PUBLIC_BASE_URL)
+  const transactionType = String(process.env.MPESA_TRANSACTION_TYPE || 'CustomerBuyGoodsOnline')
+  const destinationConfigured = transactionType === 'CustomerBuyGoodsOnline' ? process.env.MPESA_TILL_NUMBER : process.env.MPESA_SHORTCODE
+  return Boolean(process.env.MPESA_CONSUMER_KEY && process.env.MPESA_CONSUMER_SECRET && process.env.MPESA_SHORTCODE && destinationConfigured && process.env.MPESA_PASSKEY && process.env.MPESA_CALLBACK_TOKEN && process.env.PUBLIC_BASE_URL)
 }
 
 async function initiateSmsTopupStk({ amount, phoneNumber, reference }) {
@@ -415,16 +417,18 @@ async function initiateSmsTopupStk({ amount, phoneNumber, reference }) {
   if (!tokenResponse.ok || !tokenResult?.access_token) throw new Error('Safaricom did not authorise the STK request. Check the live Daraja credentials.')
   const timestamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)
   const shortcode = String(process.env.MPESA_SHORTCODE).trim()
+  const transactionType = String(process.env.MPESA_TRANSACTION_TYPE || 'CustomerBuyGoodsOnline')
+  const receivingShortcode = transactionType === 'CustomerBuyGoodsOnline' ? String(process.env.MPESA_TILL_NUMBER || '').trim() : shortcode
   const callbackBase = String(process.env.PUBLIC_BASE_URL).replace(/\/$/, '')
   const callbackToken = encodeURIComponent(String(process.env.MPESA_CALLBACK_TOKEN))
   const requestBody = {
     BusinessShortCode: shortcode,
     Password: Buffer.from(`${shortcode}${process.env.MPESA_PASSKEY}${timestamp}`).toString('base64'),
     Timestamp: timestamp,
-    TransactionType: String(process.env.MPESA_TRANSACTION_TYPE || 'CustomerBuyGoodsOnline'),
+    TransactionType: transactionType,
     Amount: Math.round(amount),
     PartyA: phoneNumber,
-    PartyB: shortcode,
+    PartyB: receivingShortcode,
     PhoneNumber: phoneNumber,
     CallBackURL: `${callbackBase}/api/webhooks/mpesa/sms-topup?token=${callbackToken}`,
     AccountReference: reference.slice(0, 12),
@@ -1360,7 +1364,7 @@ const server = createServer(async (request, response) => {
       await saveData(data)
       return send(response, 200, { status: 'password updated' })
     }
-    if (request.method === 'GET' && url.pathname === '/api/system-admin/overview') return send(response, 200, { accounts: { total: data.accounts.length, active: data.accounts.filter(account => account.active !== false).length, pendingActivation: data.accounts.filter(account => account.activationExpiresAt && Date.parse(account.activationExpiresAt) > Date.now()).length }, integrations: [{ name: 'BlessedTexts SMS delivery', configured: Boolean(process.env.BLESSEDTEXTS_API_KEY && process.env.SMS_SENDER_ID), detail: 'API key and approved Sender ID' }, { name: 'M-Pesa SMS credit purchases', configured: mpesaSmsTopupConfigured(), detail: 'Daraja credentials, Till, passkey and callback token' }, { name: 'School email', configured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER), detail: 'SMTP host and account' }], security: { secureCookies: isProduction, allowedOrigins: allowedOrigins.size, twoFactorAuthentication: false } })
+    if (request.method === 'GET' && url.pathname === '/api/system-admin/overview') return send(response, 200, { accounts: { total: data.accounts.length, active: data.accounts.filter(account => account.active !== false).length, pendingActivation: data.accounts.filter(account => account.activationExpiresAt && Date.parse(account.activationExpiresAt) > Date.now()).length }, integrations: [{ name: 'BlessedTexts SMS delivery', configured: Boolean(process.env.BLESSEDTEXTS_API_KEY && process.env.SMS_SENDER_ID), detail: 'API key and approved Sender ID' }, { name: 'M-Pesa SMS credit purchases', configured: mpesaSmsTopupConfigured(), detail: 'Daraja credentials, Store/HO number, Till, passkey and callback token' }, { name: 'School email', configured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER), detail: 'SMTP host and account' }], security: { secureCookies: isProduction, allowedOrigins: allowedOrigins.size, twoFactorAuthentication: false } })
     if (request.method === 'GET' && url.pathname === '/api/finance/sponsorship-settings') return send(response,200,{standardAmount:Number(data.sponsorshipSettings?.standardAmount||2000)})
     if (request.method === 'GET' && url.pathname === '/api/system-admin/sponsorship-settings') return send(response,200,{standardAmount:Number(data.sponsorshipSettings?.standardAmount||2000)})
     if (request.method === 'PUT' && url.pathname === '/api/system-admin/sponsorship-settings') { const input=await body(request);const standardAmount=Number(input.standardAmount);if(!Number.isFinite(standardAmount)||standardAmount<=0||standardAmount>100000)return send(response,400,{error:'Enter a sponsorship amount between KES 1 and KES 100,000.'});data.sponsorshipSettings={standardAmount:Math.round(standardAmount),updatedAt:new Date().toISOString(),updatedBy:request.account.name};addAccountAudit(data,'Sponsorship setting updated',request.account,`Standard sponsorship changed to ${money(standardAmount)}`);await saveData(data);return send(response,200,data.sponsorshipSettings) }
