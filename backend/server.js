@@ -402,7 +402,10 @@ async function sendBlessedText(phone, message) {
   const senderId = text(process.env.SMS_SENDER_ID, 11)
   if (!apiKey || !senderId) throw new Error('The BlessedTexts gateway or approved Sender ID is not configured.')
   const apiBase = text(process.env.BLESSEDTEXTS_API_BASE, 200) || 'https://api.blessedtexts.com/api'
-  const providerResponse = await fetch(`${apiBase.replace(/\/$/, '')}/sms/v1/sendsms`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ api_key: apiKey, sender_id: senderId, message, phone }) })
+  const callbackToken = text(process.env.SMS_DELIVERY_CALLBACK_TOKEN || process.env.MPESA_CALLBACK_TOKEN, 200)
+  const callbackBase = text(process.env.PUBLIC_BASE_URL, 240).replace(/\/$/, '')
+  const callbackUrl = callbackToken && callbackBase ? `${callbackBase}/api/webhooks/blessedtexts/delivery?token=${encodeURIComponent(callbackToken)}` : ''
+  const providerResponse = await fetch(`${apiBase.replace(/\/$/, '')}/sms/v1/sendsms`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ api_key: apiKey, sender_id: senderId, message, phone, ...(callbackUrl ? { callback_url: callbackUrl, delivery_callback_url: callbackUrl } : {}) }) })
   const result = await providerResponse.json().catch(() => null)
   if (!providerResponse.ok || !Array.isArray(result) || !result[0] || result[0].status === false) throw new Error('BlessedTexts did not accept this message.')
   return result[0]
@@ -1321,21 +1324,28 @@ const server = createServer(async (request, response) => {
       return send(response, 200, { ResultCode: 0, ResultDesc: 'Callback processed.' })
     }
 
-    if (request.method === 'POST' && url.pathname === '/api/webhooks/blessedtexts/delivery') {
+    if ((request.method === 'POST' || request.method === 'GET') && url.pathname === '/api/webhooks/blessedtexts/delivery') {
       const suppliedToken = String(url.searchParams.get('token') || '')
       const configuredToken = String(process.env.SMS_DELIVERY_CALLBACK_TOKEN || process.env.MPESA_CALLBACK_TOKEN || '')
       if (!configuredToken || suppliedToken.length !== configuredToken.length || !timingSafeEqual(Buffer.from(suppliedToken), Buffer.from(configuredToken))) return send(response, 401, { error: 'Invalid callback token.' })
-      const input = await body(request)
+      let input = Object.fromEntries(url.searchParams)
+      if (request.method === 'POST') {
+        const chunks = []; for await (const chunk of request) chunks.push(chunk)
+        const raw = Buffer.concat(chunks).toString('utf8')
+        const type = String(request.headers['content-type'] || '')
+        if (raw) input = type.includes('application/x-www-form-urlencoded') ? Object.fromEntries(new URLSearchParams(raw)) : JSON.parse(raw)
+      }
       const reports = Array.isArray(input) ? input : Array.isArray(input?.data) ? input.data : [input]
       let updated = 0
       for (const report of reports) {
-        const providerMessageId = text(report?.message_id || report?.messageId || report?.id || report?.sms_id, 160)
+        const nested = report?.message_delivery_report || report?.data || report
+        const providerMessageId = text(nested?.message_id || nested?.messageId || nested?.MessageId || nested?.id || nested?.sms_id || nested?.SmsSid || nested?.MessageSid, 160)
         if (!providerMessageId) continue
         for (const message of data.smsMessages) {
           const delivery = Array.isArray(message.deliveries) && message.deliveries.find(item => item.providerMessageId === providerMessageId)
           if (!delivery) continue
-          delivery.status = smsDeliveryStatus(report?.delivery_status || report?.status_desc || report?.status)
-          delivery.providerStatus = text(report?.delivery_status || report?.status_desc || report?.status || report?.status_code, 120)
+          delivery.status = smsDeliveryStatus(nested?.delivery_status || nested?.status_desc || nested?.status || nested?.MessageStatus || nested?.SmsStatus)
+          delivery.providerStatus = text(nested?.delivery_status || nested?.status_desc || nested?.status || nested?.MessageStatus || nested?.SmsStatus || nested?.status_code, 120)
           delivery.updatedAt = new Date().toISOString()
           updateSmsMessageStatus(message)
           message.updatedAt = delivery.updatedAt
