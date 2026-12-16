@@ -1218,7 +1218,8 @@ const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, `http://${request.headers.host}`)
     if (rateLimited(request, 'api', 300, 60_000)) return send(response, 429, { error: 'Too many requests. Please wait a moment and try again.' })
-    if (['POST', 'PUT'].includes(request.method) && !String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) return send(response, 415, { error: 'Requests must use application/json.' })
+    const acceptsProviderForm = url.pathname === '/api/webhooks/blessedtexts/delivery'
+    if (['POST', 'PUT'].includes(request.method) && !acceptsProviderForm && !String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) return send(response, 415, { error: 'Requests must use application/json.' })
     const data = await loadData()
     data.admissions ??= []
     data.schoolClasses ??= []
