@@ -22,7 +22,7 @@
 .manual-payment-learner small{font-size:0}.manual-payment-learner small::after{content:'Current balance';font-size:11px}
 
 /* Keep the late-entry controls readable instead of squeezing six fields into one row. */
-.vote-head-payment-form{grid-template-columns:repeat(4,minmax(0,1fr))}
+.vote-head-payment-form{grid-template-columns:repeat(4,minmax(0,1fr));align-items:start}
 .vote-head-payment-form:has(.late-payment-reason){grid-template-columns:repeat(12,minmax(0,1fr));align-items:start}
 .vote-head-payment-form:has(.late-payment-reason)>label:first-child{grid-column:span 3}
 .vote-head-payment-form .late-payment-reason{grid-column:span 3;padding:10px 12px 12px;border:1px solid #e7c66f;border-radius:10px;background:#fff8e7}
