@@ -532,11 +532,12 @@ function ensureSystemAdminAccount(data) {
 }
 
 const allowedDocumentMimeTypes = new Set(['application/pdf', 'image/jpeg', 'image/png'])
-const schoolExpenseAccounts = new Set(['School Cash', 'Equity Bank Meru · A/C 0140296813439', 'DTB Bank Meru · A/C 0259364001', 'Trans Nation SACCO · A/C 68260900048201', 'Transport · Trans Nation Paybill 507900 · A/C 9000425'])
+const schoolExpenseAccounts = new Set(['School Cash', 'Equity Bank Meru · A/C 0140296813439', 'DTB Bank Meru · A/C 0259364001', 'Trans Nation SACCO · A/C 68260900048201', 'Dhabiti Sacco · A/C 491850206268', 'Transport · Trans Nation Paybill 507900 · A/C 9000425'])
 const receivingAccountForChannel = paymentMethod => ({
   'Equity Bank': 'Equity Bank Meru · A/C 0140296813439',
   'DTB Bank': 'DTB Bank Meru · A/C 0259364001',
-  'Trans Nation SACCO': 'Trans Nation SACCO · A/C 68260900048201'
+  'Trans Nation SACCO': 'Trans Nation SACCO · A/C 68260900048201',
+  'Dhabiti Sacco': 'Dhabiti Sacco · A/C 491850206268'
 })[paymentMethod] || ''
 const schoolExpenseCategories = new Set(['Salaries', 'Kitchen', 'Drugs / Medical', 'Electricity', 'Repairs & Maintenance', 'Fuel / Insurance', 'School Activities', 'Examinations', 'Equipment Purchase', 'Stationery', 'Facilitation', 'Remedials', 'Education Day', 'Chickens', 'Farm', 'Other'])
 const documentTypes = new Set(['Birth certificate', 'Transfer letter', 'Medical form', 'Passport photograph', 'Admission form', 'Other supporting document'])
@@ -2405,7 +2406,7 @@ const server = createServer(async (request, response) => {
         ...receipts.map(receipt => ({ id: receipt.id, date: receipt.paymentDate || String(receipt.issuedAt || '').slice(0, 10), account: receipt.receivedAccount || 'Account not assigned', type: 'Learner payment', party: receipt.learnerName, reference: receipt.receiptNumber || receipt.paymentReference, moneyIn: Number(receipt.amount || 0), moneyOut: 0 })),
         ...expenses.map(entry => ({ id: entry.id, date: entry.date || String(entry.createdAt || '').slice(0, 10), account: entry.sourceAccount || 'Account not assigned', type: entry.category || 'Expense', party: entry.payee || entry.description, reference: entry.reference || '—', moneyIn: 0, moneyOut: Number(entry.amount || 0) }))
       ].sort((a, b) => String(b.date).localeCompare(String(a.date)))
-      const channels = ['Equity Bank', 'DTB Bank', 'Trans Nation SACCO', 'Cash']
+      const channels = ['Equity Bank', 'DTB Bank', 'Trans Nation SACCO', 'Dhabiti Sacco', 'Cash']
       const byMethod = [...channels, ...[...new Set(receipts.map(receipt => receipt.paymentMethod).filter(method => method && !channels.includes(method)))]] .map(method => {
         const methodReceipts = receipts.filter(receipt => receipt.paymentMethod === method)
         return { method, count: methodReceipts.length, total: methodReceipts.reduce((total, receipt) => total + Number(receipt.amount || 0), 0) }

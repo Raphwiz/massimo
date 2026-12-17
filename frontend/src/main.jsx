@@ -225,7 +225,7 @@ function MpesaTransactionCard({ transaction, learners, onReconcile, saving }) {
 }
 
 function MpesaReconciliationPage() {
-  const receivingAccounts=['Equity Bank Meru · A/C 0140296813439','DTB Bank Meru · A/C 0259364001','Trans Nation SACCO · A/C 68260900048201','Transport · Trans Nation Paybill 507900 · A/C 9000425']
+  const receivingAccounts=['Equity Bank Meru · A/C 0140296813439','DTB Bank Meru · A/C 0259364001','Trans Nation SACCO · A/C 68260900048201','Dhabiti Sacco · A/C 491850206268','Transport · Trans Nation Paybill 507900 · A/C 9000425']
   const [transactions, setTransactions] = useState([])
   const [learners, setLearners] = useState([])
   const [loading, setLoading] = useState(true)
@@ -276,7 +276,7 @@ function BursarLearnerAccountsPage() {
 
 function ManualPaymentsPage({ secretary = false }) {
   const [voteHeads,setVoteHeads]=useState([])
-  const receivingAccounts=['School Cash','Equity Bank Meru · A/C 0140296813439','DTB Bank Meru · A/C 0259364001','Trans Nation SACCO · A/C 68260900048201','Transport · Trans Nation Paybill 507900 · A/C 9000425']
+  const receivingAccounts=['School Cash','Equity Bank Meru · A/C 0140296813439','DTB Bank Meru · A/C 0259364001','Trans Nation SACCO · A/C 68260900048201','Dhabiti Sacco · A/C 491850206268','Transport · Trans Nation Paybill 507900 · A/C 9000425']
   const [learners,setLearners]=useState([]);const [receipts,setReceipts]=useState([]);const [query,setQuery]=useState('');const [selectedId,setSelectedId]=useState('');const [issued,setIssued]=useState(null);const [saving,setSaving]=useState(false);const [status,setStatus]=useState('');const [amount,setAmount]=useState('');const [allocations,setAllocations]=useState({});const [otherNote]=useState('')
   const load=()=>Promise.all([getFinanceLearners(),getReceipts(),getReceiptVoteHeads()]).then(([accounts,saved,heads])=>{setLearners(accounts);setReceipts(saved);setVoteHeads(heads)}).catch(error=>setStatus(error.message))
   useEffect(()=>{load()},[])
@@ -284,6 +284,9 @@ function ManualPaymentsPage({ secretary = false }) {
     const accountSelect=document.querySelector('.vote-head-payment-form select[name="receivedAccount"]')
     if(accountSelect){ accountSelect.required=false; accountSelect.value='School Cash' }
     const paymentSelect=document.querySelector('.vote-head-payment-form select[name="paymentMethod"]')
+    if(paymentSelect&&![...paymentSelect.options].some(option=>option.value==='Dhabiti Sacco')){
+      const option=document.createElement('option');option.value='Dhabiti Sacco';option.textContent='Dhabiti Sacco';paymentSelect.add(option)
+    }
     const cashOption=[...(paymentSelect?.options||[])].find(option=>option.value==='Cash')
     if(cashOption)cashOption.remove()
     if(paymentSelect?.value==='Cash')paymentSelect.value='Equity Bank'
@@ -422,6 +425,7 @@ function CashbookPage() {
     "Equity Bank Meru · A/C 0140296813439",
     "DTB Bank Meru · A/C 0259364001",
     "Trans Nation SACCO · A/C 68260900048201",
+    "Dhabiti Sacco · A/C 491850206268",
     "Transport · Trans Nation Paybill 507900 · A/C 9000425",
   ];
   const expenseCategories = [
@@ -2326,6 +2330,7 @@ function OfficialPaymentChannels() {
     ['Equity Bank, Meru Branch', 'A/C 0140296813439'],
     ['DTB Bank, Meru Branch', 'A/C 0259364001'],
     ['Trans Nation SACCO', 'A/C 68260900048201'],
+    ['Dhabiti Sacco', 'A/C 491850206268'],
     ['Transport account', 'Trans Nation Paybill 507900 · A/C 9000425']
   ]
   return <section className="panel official-payment-channels"><div className="panel-heading"><div><p className="eyebrow">Official school payment accounts</p><h2>Pay directly into a school account</h2><span>Use the learner’s full name and admission number as the payment reference, then retain the bank or SACCO confirmation.</span></div></div><div className="official-channel-grid">{accounts.map(([name,details])=><article key={name}><strong>{name}</strong><span>{details}</span><small>Reference: learner name / admission number</small></article>)}</div><p className="payment-copy-status">The school does not request payment through M-Pesa or STK Push.</p></section>
