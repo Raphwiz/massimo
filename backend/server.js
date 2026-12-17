@@ -794,6 +794,13 @@ function academicPeriodForClient(data) {
   return { academicYear: /^\d{4}$/.test(String(period.academicYear || '')) ? String(period.academicYear) : '2026', term: ['Term 1', 'Term 2', 'Term 3'].includes(period.term) ? period.term : 'Term 2', status: period.status || 'Active', openingDate: period.openingDate || '', closingDate: period.closingDate || '', activatedAt: period.activatedAt || '', activatedBy: period.activatedBy || 'System' }
 }
 
+function accountingPeriodForPaymentDate(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''))
+  if (!match) return null
+  const month = Number(match[2])
+  return { academicYear: match[1], term: month <= 4 ? 'Term 1' : month <= 8 ? 'Term 2' : 'Term 3' }
+}
+
 function academicPeriodReadiness(data, academicYear, term) {
   const activeClasses = data.schoolClasses.filter(item => item.academicYear === academicYear && item.status === 'Active')
   const classNames = new Set(activeClasses.map(item => item.className))
@@ -1044,7 +1051,7 @@ async function createLearnerRecordPdf(data, learner) {
   return finished
 }
 async function createFeeStatementPdf(data, learner, servedBy = 'School office') {
-  const finance = currentFeeSummary(data, learner); const receipts = data.receipts.filter(item => item.admissionId === learner.id).slice().sort((a, b) => String(a.issuedAt).localeCompare(String(b.issuedAt)))
+  const finance = currentFeeSummary(data, learner); const receipts = data.receipts.filter(item => item.admissionId === learner.id).slice().sort((a, b) => String(a.paymentDate || a.issuedAt).localeCompare(String(b.paymentDate || b.issuedAt)))
   const statementNumber = `SD/STM/${new Date().getFullYear()}/${learner.admissionNumber || learner.id}`; const generatedAt = new Date(); const payBy = new Date(generatedAt); payBy.setDate(payBy.getDate() + 14)
   const chunks = []; const document = new PDFDocument({ size: 'A4', margin: 42 }); document.on('data', chunk => chunks.push(chunk))
   const finished = new Promise((resolve, reject) => { document.on('end', () => resolve(Buffer.concat(chunks))); document.on('error', reject) })
@@ -1055,7 +1062,7 @@ async function createFeeStatementPdf(data, learner, servedBy = 'School office') 
   document.fillColor('#173662').font('Helvetica-Bold').fontSize(10).text('Account summary', 42, 258); document.font('Helvetica').fontSize(9).text(`Gross fee plan: ${finance.grossFeeDue === null ? 'Fee plan pending' : money(finance.grossFeeDue)}`, 42, 277).text(`School sponsorship: ${money(finance.sponsorshipAmount)}${finance.sponsorshipAmount ? '' : ' (none recorded)'}`, 42, 291).text(`Family fee obligation: ${finance.feeDue === null ? 'Fee plan pending' : money(finance.feeDue)}`, 42, 305).text(`Recorded payments: ${money(finance.totalPaid)}`, 42, 319); document.fillColor('#933B3B').font('Helvetica-Bold').fontSize(13).text(`Outstanding balance: ${finance.balance === null ? 'Fee plan pending' : money(finance.balance)}`, 42, 342)
   document.fillColor('#173662').fontSize(10).text('Recorded payments and receipt references', 42, 360); document.font('Helvetica-Bold').fontSize(8).text('DATE', 42, 380).text('RECEIPT / REFERENCE', 125, 380).text('METHOD', 315, 380).text('AMOUNT', 440, 380); document.moveTo(42, 392).lineTo(553, 392).stroke('#B8C9DA'); document.font('Helvetica').fontSize(8)
   let y = 403; if (!receipts.length) document.text('No confirmed payments recorded for this learner.', 42, y)
-  receipts.slice(0, 12).forEach(receipt => { document.text(String(receipt.issuedAt || '').slice(0, 10), 42, y).text(`${receipt.receiptNumber || ''}${receipt.paymentReference ? ` / ${receipt.paymentReference}` : ''}`, 125, y, { width: 180 }).text(receipt.paymentMethod || '', 315, y).text(money(receipt.amount), 440, y); y += 16 })
+  receipts.slice(0, 12).forEach(receipt => { document.text(String(receipt.paymentDate || receipt.issuedAt || '').slice(0, 10), 42, y).text(`${receipt.receiptNumber || ''}${receipt.paymentReference ? ` / ${receipt.paymentReference}` : ''}`, 125, y, { width: 180 }).text(`${receipt.paymentMethod || ''}${receipt.term ? ` · ${receipt.term} ${receipt.academicYear}` : ''}`, 315, y, { width: 120 }).text(money(receipt.amount), 440, y); y += 16 })
   const guidanceY = Math.max(y + 24, 455); document.fillColor('#173662').font('Helvetica-Bold').fontSize(10).text(`Payment guidance - Pay by ${payBy.toLocaleDateString('en-KE')}`, 42, guidanceY); document.font('Helvetica').fontSize(8.5).text('Use the learner name and grade as your account reference. Retain the payment confirmation for reconciliation.', 42, guidanceY + 16, { width: 500 }); document.font('Helvetica-Bold').fontSize(9).text('Official payment channels', 42, guidanceY + 42); document.font('Helvetica').fontSize(8.5).text('Equity Paybill 247247 - Account 803434#Learner Name/Grade', 42, guidanceY + 57).text('DTB Paybill 516600 - Account 808616#Learner Name/Grade', 42, guidanceY + 71).text('Trans Nation Paybill 507900 - Account 9000482#Learner Name/Grade', 42, guidanceY + 85).text('Bank: Equity Bank Meru A/C 0140296813439 | DTB Bank Meru A/C 0259364001', 42, guidanceY + 99, { width: 500 }).text('For help, contact the Bursar on +254 722 841 569.', 42, guidanceY + 113)
   document.fillColor('#536b84').fontSize(7.5).text(`Prepared for you by ${servedBy}. Thank you.`, 42, 746, { align: 'center', width: 510 }); document.text('This is a computer-generated private fee statement. It is intended only for the learner’s parent or guardian.', 42, 760, { align: 'center', width: 510 }); document.end(); return finished
 }
@@ -1070,7 +1077,7 @@ async function createReceiptPdf(receipt, configuredVoteHeads = receiptVoteHeadLi
   document.fillColor('#173662').font('Helvetica-Bold').fontSize(14).text('PAYMENT RECEIPT', 36, 108, { width:348, align:'center' })
   document.roundedRect(88, 129, 244, 20, 5).fill('#E7F1FB')
   document.fillColor('#173662').font('Helvetica-Bold').fontSize(9.5).text(`RECEIPT NO. ${receipt.receiptNumber || 'Pending'}`, 92, 135, { width:236, align:'center' })
-  document.fillColor('#536B84').font('Helvetica').fontSize(6.2).text(`Generated ${new Intl.DateTimeFormat('en-KE', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Nairobi' }).format(new Date(receipt.issuedAt || Date.now()))}`, 36, 153, { width:348, align:'center' })
+  document.fillColor('#536B84').font('Helvetica').fontSize(6.2).text(`Recorded / issued ${new Intl.DateTimeFormat('en-KE', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Nairobi' }).format(new Date(receipt.issuedAt || Date.now()))}${receipt.term ? ` · ${receipt.term} ${receipt.academicYear}${receipt.lateReported ? ' · Late-reported payment' : ''}` : ''}`, 36, 153, { width:348, align:'center' })
   const heading = (label, y) => { document.roundedRect(36, y, 348, 17, 3).fill('#173662'); document.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(8.8).text(label, 45, y + 4) }
   const detail = (label, value, y, x = 36) => { document.fillColor('#536B84').font('Helvetica-Bold').fontSize(7.2).text(label, x, y); document.fillColor('#173662').font('Helvetica').fontSize(8.2).text(value || 'Not recorded', x, y + 10, { width: 154 }) }
   heading('Learner and payment', 167)
@@ -3009,9 +3016,16 @@ const server = createServer(async (request, response) => {
       const receivedAccount = receivingAccountForChannel(paymentMethod)
       const paymentReference = text(input.paymentReference, 80)
       const paymentDate = text(input.paymentDate, 10)
+      const lateEntryReason = text(input.lateEntryReason, 200)
       if (!learner) return send(response, 404, { error: 'Select a valid learner account before issuing the receipt.' })
       if (!Number.isFinite(amount) || amount <= 0) return send(response, 400, { error: 'Enter a valid payment amount.' })
       if (!paymentMethod || !paymentReference || !receivedAccount) return send(response, 400, { error: 'Select a valid payment channel and enter the payment reference.' })
+      const accountingPeriod = accountingPeriodForPaymentDate(paymentDate)
+      if (!accountingPeriod) return send(response, 400, { error: 'Enter the date the school actually received the payment.' })
+      if (paymentDate > new Date().toISOString().slice(0, 10)) return send(response, 400, { error: 'The payment date cannot be in the future.' })
+      const activePeriod = academicPeriodForClient(data)
+      const lateReported = accountingPeriod.academicYear !== activePeriod.academicYear || accountingPeriod.term !== activePeriod.term
+      if (lateReported && !lateEntryReason) return send(response, 400, { error: `Explain why this ${accountingPeriod.term} ${accountingPeriod.academicYear} payment is being recorded during ${activePeriod.term} ${activePeriod.academicYear}.` })
       if (data.receipts.some(receipt => String(receipt.paymentMethod || '').toLowerCase() === paymentMethod.toLowerCase() && String(receipt.paymentReference || '').toLowerCase() === paymentReference.toLowerCase())) return send(response, 409, { error: 'This payment reference has already been confirmed. Check the saved receipts before recording it again.' })
       const financeBefore = currentFeeSummary(data, learner)
       const arrearsDue = automaticArrearsDue(financeBefore.balance, financeBefore.currentPlanAmount)
@@ -3045,14 +3059,18 @@ const server = createServer(async (request, response) => {
         paymentMethod,
         receivedAccount,
         paymentReference,
-        paymentDate: /^\d{4}-\d{2}-\d{2}$/.test(paymentDate) ? paymentDate : issuedAt.slice(0, 10),
+        paymentDate,
+        academicYear: accountingPeriod.academicYear,
+        term: accountingPeriod.term,
+        lateReported,
+        lateEntryReason: lateReported ? lateEntryReason : '',
         confirmationSource: 'Manual school notification',
         servedBy: request.account.name || 'School office',
         issuedAt
       }
       data.receipts.unshift(receipt)
       receipt.remainingBalance = currentFeeSummary(data, learner).balance
-      addFinanceAudit(data,request,'Confirmed','Manual payment',receipt.id,`${receipt.receiptNumber} · ${receipt.learnerName} · ${money(amount)} · ${paymentMethod} · ${receivedAccount} · ${paymentReference}`)
+      addFinanceAudit(data,request,lateReported?'Confirmed late entry':'Confirmed','Manual payment',receipt.id,`${receipt.receiptNumber} · ${receipt.learnerName} · ${money(amount)} · ${accountingPeriod.term} ${accountingPeriod.academicYear} · paid ${paymentDate} · recorded ${issuedAt}${lateReported?` · ${lateEntryReason}`:''}`)
       await saveData(data)
       return send(response, 201, receipt)
     }
