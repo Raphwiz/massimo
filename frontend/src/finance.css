@@ -26,7 +26,9 @@
 .vote-head-payment-form:has(.late-payment-reason){grid-template-columns:repeat(12,minmax(0,1fr));align-items:start}
 .vote-head-payment-form:has(.late-payment-reason)>label:first-child{grid-column:span 3}
 .vote-head-payment-form .late-payment-reason{grid-column:span 3;padding:10px 12px 12px;border:1px solid #e7c66f;border-radius:10px;background:#fff8e7}
-.vote-head-payment-form .late-payment-reason>span{display:flex;align-items:center;min-height:18px;color:#855b00;white-space:nowrap}
+.vote-head-payment-form .late-payment-reason>span{display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 8px;min-height:18px;color:#855b00;white-space:nowrap;font-size:11px}
+.vote-head-payment-form .late-payment-reason>span::before{content:'Historical payment detected';grid-column:1/-1;color:#6e4b00;font-size:13px;font-weight:800}
+.vote-head-payment-form .late-payment-reason>span::after{content:'Reason required';justify-self:end;padding:2px 7px;border-radius:999px;background:#f4dfaa;color:#725000;font-size:9px;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
 .vote-head-payment-form .late-payment-reason input{border-color:#d9b85e;background:#fff}
 .vote-head-payment-form:has(.late-payment-reason)>label:has(select[name="paymentMethod"]){grid-column:span 2}
 .vote-head-payment-form:has(.late-payment-reason)>label:has(input[name="amount"]){grid-column:span 2}
