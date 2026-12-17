@@ -3024,7 +3024,8 @@ const server = createServer(async (request, response) => {
       if (!accountingPeriod) return send(response, 400, { error: 'Enter the date the school actually received the payment.' })
       if (paymentDate > new Date().toISOString().slice(0, 10)) return send(response, 400, { error: 'The payment date cannot be in the future.' })
       const activePeriod = academicPeriodForClient(data)
-      const lateReported = accountingPeriod.academicYear !== activePeriod.academicYear || accountingPeriod.term !== activePeriod.term
+      const periodOrder = period => Number(period.academicYear) * 3 + Number(String(period.term).match(/\d+/)?.[0] || 1)
+      const lateReported = periodOrder(accountingPeriod) < periodOrder(activePeriod)
       if (lateReported && !lateEntryReason) return send(response, 400, { error: `Explain why this ${accountingPeriod.term} ${accountingPeriod.academicYear} payment is being recorded during ${activePeriod.term} ${activePeriod.academicYear}.` })
       if (data.receipts.some(receipt => String(receipt.paymentMethod || '').toLowerCase() === paymentMethod.toLowerCase() && String(receipt.paymentReference || '').toLowerCase() === paymentReference.toLowerCase())) return send(response, 409, { error: 'This payment reference has already been confirmed. Check the saved receipts before recording it again.' })
       const financeBefore = currentFeeSummary(data, learner)
