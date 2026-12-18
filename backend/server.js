@@ -773,7 +773,7 @@ function currentFeeSummary(data, application) {
     const totalPaid = data.receipts.filter(receipt => receipt.admissionId === application.id && (!importedAt || String(receipt.issuedAt || '') >= importedAt)).reduce((total, receipt) => total + Number(receipt.amount || 0), 0)
     const grossFeeDue = Math.max(0, Number(balanceImport.balance || 0))
     const feeDue = Math.max(0, grossFeeDue - sponsorshipAmount)
-    return { feeDue, grossFeeDue, currentPlanAmount, sponsorshipAmount, bursaryAmount: sponsorshipAmount, totalPaid, balance: Math.max(0, feeDue - totalPaid), term: 'Imported school balance', importedBalance: true, importedAt }
+    return { feeDue, grossFeeDue, currentPlanAmount, sponsorshipAmount, bursaryAmount: sponsorshipAmount, totalPaid, balance: Math.max(0, feeDue - totalPaid), creditBalance: Math.max(0, totalPaid - feeDue), term: 'Imported school balance', importedBalance: true, importedAt }
   }
   if (!placement?.academicYear || !placement?.term) return { feeDue: null, grossFeeDue: null, currentPlanAmount, sponsorshipAmount, bursaryAmount: sponsorshipAmount, totalPaid: 0, balance: null, term: null }
   const residency = application.residency || 'Day scholar'
@@ -783,7 +783,7 @@ function currentFeeSummary(data, application) {
   const grossFeeDue = assignedFeePlanAmount ?? (structure ? Number(structure.amount) : null)
   const bursaryAmount = grossFeeDue === null ? 0 : sponsorshipAmount
   const feeDue = grossFeeDue === null ? null : Math.max(0, grossFeeDue - bursaryAmount)
-  return { feeDue, grossFeeDue, currentPlanAmount, sponsorshipAmount: bursaryAmount, bursaryAmount, totalPaid, balance: feeDue === null ? null : Math.max(0, feeDue - totalPaid), term: grossFeeDue===null?null:`${placement.term} ${placement.academicYear}` }
+  return { feeDue, grossFeeDue, currentPlanAmount, sponsorshipAmount: bursaryAmount, bursaryAmount, totalPaid, balance: feeDue === null ? null : Math.max(0, feeDue - totalPaid), creditBalance: feeDue === null ? 0 : Math.max(0, totalPaid - feeDue), term: grossFeeDue===null?null:`${placement.term} ${placement.academicYear}` }
 }
 
 function addFinanceAudit(data, request, action, recordType, recordId, detail = '') { data.financeAudit ??= []; data.financeAudit.unshift({ id:`finance-audit-${Date.now()}-${Math.random().toString(36).slice(2,7)}`, action, recordType, recordId, detail, by:request.account.name, role:request.account.role, createdAt:new Date().toISOString() }) }
@@ -1059,7 +1059,7 @@ async function createFeeStatementPdf(data, learner, servedBy = 'School office') 
   document.fillColor('#173662').fontSize(17).font('Helvetica-Bold').text("ST. DOROTHY'S SCHOOL MASSIMO", 108, 42); document.fontSize(8.5).font('Helvetica').text('P.O. Box 36-60607, Mikinduri, Meru, Kenya | +254 722 841 569 | stdorothysschoolmassimo@gmail.com', 108, 66); document.moveTo(42, 100).lineTo(553, 100).stroke('#1D5EAA')
   document.fillColor('#173662').fontSize(15).font('Helvetica-Bold').text('FEE STATEMENT', 42, 116); document.fontSize(8.5).font('Helvetica').fillColor('#536b84').text(`Statement No: ${statementNumber}`, 42, 138).text(`Generated: ${generatedAt.toLocaleString('en-KE')} | Statement period: ${finance.term || 'Current placement period'}`, 42, 151)
   document.fillColor('#173662').fontSize(10).font('Helvetica-Bold').text('Learner and guardian', 42, 180); document.font('Helvetica').fontSize(9).text(`Learner: ${learner.learnerName}`, 42, 198).text(`Admission number: ${learner.admissionNumber || 'Pending'}    Grade: ${learner.grade || 'Not recorded'}`, 42, 212).text(`Guardian: ${learner.guardianName || 'Not recorded'}    Phone: ${learner.guardianPhone || 'Not recorded'}`, 42, 226)
-  document.fillColor('#173662').font('Helvetica-Bold').fontSize(10).text('Account summary', 42, 258); document.font('Helvetica').fontSize(9).text(`Gross fee plan: ${finance.grossFeeDue === null ? 'Fee plan pending' : money(finance.grossFeeDue)}`, 42, 277).text(`School sponsorship: ${money(finance.sponsorshipAmount)}${finance.sponsorshipAmount ? '' : ' (none recorded)'}`, 42, 291).text(`Family fee obligation: ${finance.feeDue === null ? 'Fee plan pending' : money(finance.feeDue)}`, 42, 305).text(`Recorded payments: ${money(finance.totalPaid)}`, 42, 319); document.fillColor('#933B3B').font('Helvetica-Bold').fontSize(13).text(`Outstanding balance: ${finance.balance === null ? 'Fee plan pending' : money(finance.balance)}`, 42, 342)
+  document.fillColor('#173662').font('Helvetica-Bold').fontSize(10).text('Account summary', 42, 258); document.font('Helvetica').fontSize(9).text(`Gross fee plan: ${finance.grossFeeDue === null ? 'Fee plan pending' : money(finance.grossFeeDue)}`, 42, 277).text(`School sponsorship: ${money(finance.sponsorshipAmount)}${finance.sponsorshipAmount ? '' : ' (none recorded)'}`, 42, 291).text(`Family fee obligation: ${finance.feeDue === null ? 'Fee plan pending' : money(finance.feeDue)}`, 42, 305).text(`Recorded payments: ${money(finance.totalPaid)}`, 42, 319); document.fillColor(Number(finance.creditBalance || 0) > 0 ? '#1F7044' : '#933B3B').font('Helvetica-Bold').fontSize(13).text(Number(finance.creditBalance || 0) > 0 ? `Learner credit carried forward: ${money(finance.creditBalance)}` : `Outstanding balance: ${finance.balance === null ? 'Fee plan pending' : money(finance.balance)}`, 42, 342)
   document.fillColor('#173662').fontSize(10).text('Recorded payments and receipt references', 42, 360); document.font('Helvetica-Bold').fontSize(8).text('DATE', 42, 380).text('RECEIPT / REFERENCE', 125, 380).text('METHOD', 315, 380).text('AMOUNT', 440, 380); document.moveTo(42, 392).lineTo(553, 392).stroke('#B8C9DA'); document.font('Helvetica').fontSize(8)
   let y = 403; if (!receipts.length) document.text('No confirmed payments recorded for this learner.', 42, y)
   receipts.slice(0, 12).forEach(receipt => { document.text(String(receipt.paymentDate || receipt.issuedAt || '').slice(0, 10), 42, y).text(`${receipt.receiptNumber || ''}${receipt.paymentReference ? ` / ${receipt.paymentReference}` : ''}`, 125, y, { width: 180 }).text(`${receipt.paymentMethod || ''}${receipt.term ? ` · ${receipt.term} ${receipt.academicYear}` : ''}`, 315, y, { width: 120 }).text(money(receipt.amount), 440, y); y += 16 })
@@ -1110,7 +1110,7 @@ async function createReceiptPdf(receipt, configuredVoteHeads = receiptVoteHeadLi
   document.rect(36, summaryY + 36, 348, 15).fill('#EEF6FF')
   document.fillColor('#173662').font('Helvetica-Bold').fontSize(7.4).text('Amount received', 44, summaryY + 40).text(money(receipt.amount), 254, summaryY + 40, { width: 122, align: 'right' })
   document.rect(36, summaryY + 53, 348, 15).fill('#E6F4E9')
-  document.fillColor('#1F7044').font('Helvetica-Bold').fontSize(7.4).text('Remaining balance after payment', 44, summaryY + 57).text(balanceText(receipt.remainingBalance), 254, summaryY + 57, { width: 122, align: 'right' })
+  document.fillColor('#1F7044').font('Helvetica-Bold').fontSize(7.4).text(Number(receipt.creditBalanceAfter || receipt.creditAmount || 0) > 0 ? 'Learner credit carried forward' : 'Remaining balance after payment', 44, summaryY + 57).text(balanceText(Number(receipt.creditBalanceAfter || receipt.creditAmount || 0) > 0 ? receipt.creditBalanceAfter || receipt.creditAmount : receipt.remainingBalance), 254, summaryY + 57, { width: 122, align: 'right' })
   const paymentY = summaryY + 76
   heading('Payment record', paymentY)
   document.fillColor('#536B84').font('Helvetica-Bold').fontSize(6.6).text('CHANNEL', 41, paymentY + 22).text('REFERENCE', 151, paymentY + 22).text('SERVED BY', 272, paymentY + 22)
@@ -1131,7 +1131,7 @@ function receiptForPrint(data, receipt, servedBy) {
       .reduce((total, item) => total + Number(item.amount || 0), 0)
     remainingBalance = currentFeeSummary(data, learner).balance + paymentsAfterThisReceipt
   }
-  const balanceBeforePayment = remainingBalance === null ? null : remainingBalance + Number(receipt.amount || 0)
+  const balanceBeforePayment = Number.isFinite(Number(receipt.balanceBeforePayment)) ? Number(receipt.balanceBeforePayment) : remainingBalance === null ? null : remainingBalance + Number(receipt.amount || 0) - Number(receipt.creditAmount || 0)
   let allocations = Array.isArray(receipt.allocations) && receipt.allocations.length ? receipt.allocations : []
   if (!allocations.length) {
     const historicalBalance = learner ? currentFeeSummary(data, learner).importedBalance : false
@@ -3029,19 +3029,22 @@ const server = createServer(async (request, response) => {
       if (lateReported && !lateEntryReason) return send(response, 400, { error: `Explain why this ${accountingPeriod.term} ${accountingPeriod.academicYear} payment is being recorded during ${activePeriod.term} ${activePeriod.academicYear}.` })
       if (data.receipts.some(receipt => String(receipt.paymentMethod || '').toLowerCase() === paymentMethod.toLowerCase() && String(receipt.paymentReference || '').toLowerCase() === paymentReference.toLowerCase())) return send(response, 409, { error: 'This payment reference has already been confirmed. Check the saved receipts before recording it again.' })
       const financeBefore = currentFeeSummary(data, learner)
+      if (financeBefore.balance === null || financeBefore.balance === undefined || !Number.isFinite(Number(financeBefore.balance))) return send(response, 400, { error: 'Set this learner’s fee plan before recording a payment or learner credit.' })
+      const creditAmount = Math.max(0, Math.round((amount - Number(financeBefore.balance)) * 100) / 100)
+      const feePaymentAmount = Math.max(0, Math.round((amount - creditAmount) * 100) / 100)
       const arrearsDue = automaticArrearsDue(financeBefore.balance, financeBefore.currentPlanAmount)
-      const arrearsApplied = Math.min(amount, arrearsDue)
+      const arrearsApplied = Math.min(feePaymentAmount, arrearsDue)
       const allowedVoteHeads = new Set(configuredReceiptVoteHeads(data))
       let manualAllocations = (Array.isArray(input.allocations) ? input.allocations : []).map(item => ({ voteHead:text(item.voteHead,80), amount:Number(item.amount), note:text(item.note,100) })).filter(item => allowedVoteHeads.has(item.voteHead) && Number.isFinite(item.amount) && item.amount > 0)
       if (manualAllocations.length === 0) {
         const tuitionVoteHead = [...allowedVoteHeads].find(voteHead => /bes|tuition/i.test(voteHead))
-        const amountAfterArrears = Math.max(0,Math.round((amount-arrearsApplied)*100)/100)
+        const amountAfterArrears = Math.max(0,Math.round((feePaymentAmount-arrearsApplied)*100)/100)
         if (tuitionVoteHead && amountAfterArrears > 0) manualAllocations = [{ voteHead:tuitionVoteHead, amount:amountAfterArrears }]
       }
       const manuallyAllocated = manualAllocations.reduce((sum,item)=>sum+item.amount,0)
-      const allocationRemainder = Math.round((amount-arrearsApplied-manuallyAllocated)*100)/100
-      if (Math.abs(allocationRemainder) > 0.001) return send(response,400,{error:`Allocate the remaining ${money(Math.max(0,amount-arrearsApplied))} to one or more vote heads before confirming this receipt.`})
-      const allocations = [...(arrearsApplied > 0 ? [{ voteHead:'Arrears', amount:arrearsApplied, automatic:true }] : []), ...manualAllocations]
+      const allocationRemainder = Math.round((feePaymentAmount-arrearsApplied-manuallyAllocated)*100)/100
+      if (Math.abs(allocationRemainder) > 0.001) return send(response,400,{error:`Allocate the remaining ${money(Math.max(0,feePaymentAmount-arrearsApplied))} to one or more vote heads before confirming this receipt.`})
+      const allocations = [...(arrearsApplied > 0 ? [{ voteHead:'Arrears', amount:arrearsApplied, automatic:true }] : []), ...manualAllocations, ...(creditAmount > 0 ? [{ voteHead:'Fee credit carried forward', amount:creditAmount, automatic:true }] : [])]
       const issuedAt = new Date().toISOString()
       const receipt = {
         id: `receipt-${Date.now()}`,
@@ -3054,6 +3057,8 @@ const server = createServer(async (request, response) => {
         guardianName: learner.guardianName,
         guardianPhone: learner.guardianPhone,
         amount,
+        creditAmount,
+        balanceBeforePayment: financeBefore.balance,
         allocations,
         arrearsBeforePayment: arrearsDue,
         arrearsApplied,
@@ -3070,8 +3075,10 @@ const server = createServer(async (request, response) => {
         issuedAt
       }
       data.receipts.unshift(receipt)
-      receipt.remainingBalance = currentFeeSummary(data, learner).balance
-      addFinanceAudit(data,request,lateReported?'Confirmed late entry':'Confirmed','Manual payment',receipt.id,`${receipt.receiptNumber} · ${receipt.learnerName} · ${money(amount)} · ${accountingPeriod.term} ${accountingPeriod.academicYear} · paid ${paymentDate} · recorded ${issuedAt}${lateReported?` · ${lateEntryReason}`:''}`)
+      const financeAfter = currentFeeSummary(data, learner)
+      receipt.remainingBalance = financeAfter.balance
+      receipt.creditBalanceAfter = financeAfter.creditBalance
+      addFinanceAudit(data,request,lateReported?'Confirmed late entry':'Confirmed','Manual payment',receipt.id,`${receipt.receiptNumber} · ${receipt.learnerName} · ${money(amount)}${creditAmount?` · learner credit ${money(creditAmount)}`:''} · ${accountingPeriod.term} ${accountingPeriod.academicYear} · paid ${paymentDate} · recorded ${issuedAt}${lateReported?` · ${lateEntryReason}`:''}`)
       await saveData(data)
       return send(response, 201, receipt)
     }
