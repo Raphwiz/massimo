@@ -765,6 +765,19 @@ function feePlanForLearnerCategory(data, application, residency, grade = applica
   return { plan, academicYear, term }
 }
 
+function adjustLatestImportedBalance(data, admissionId, feeDifference, details = {}) {
+  if (!Number.isFinite(Number(feeDifference)) || Math.abs(Number(feeDifference)) < 0.001) return null
+  const imported = (data.feeBalanceImports || []).filter(item => item.admissionId === admissionId && Number.isFinite(Number(item.balance))).sort((a,b)=>String(b.importedAt || '').localeCompare(String(a.importedAt || '')))[0]
+  if (!imported) return null
+  const before = Number(imported.balance)
+  imported.balance = Math.max(0, Math.round((before + Number(feeDifference)) * 100) / 100)
+  imported.categoryFeeAdjustment = Number(feeDifference)
+  imported.categoryFeeAdjustedAt = details.updatedAt || new Date().toISOString()
+  imported.categoryFeeAdjustedBy = details.updatedBy || 'School office'
+  imported.categoryFeeAdjustmentNote = details.note || ''
+  return { before, after:imported.balance, difference:Number(feeDifference), importId:imported.id }
+}
+
 function currentFeeSummary(data, application) {
   if (application.exit?.status === 'Exited' && Number.isFinite(Number(application.exit.balanceAtExit))) {
     const totalPaid = data.receipts.filter(receipt => receipt.admissionId === application.id).reduce((total, receipt) => total + Number(receipt.amount || 0), 0)
@@ -1698,6 +1711,7 @@ const server = createServer(async (request, response) => {
       const missing = changes.filter(change => change.missing)
       if (missing.length) return send(response, 400, { error: `Set the ${missing[0].term} ${missing[0].academicYear} ${residency} fee plan for ${[...new Set(missing.map(change => change.learner.grade))].join(', ')} before changing the learner category.` })
       const updatedAt = new Date().toISOString()
+      changes.forEach(change => { change.importedBalanceAdjustment = adjustLatestImportedBalance(data, change.learner.id, change.newAmount - change.oldAmount, { updatedAt, updatedBy:request.account.name, note:`${change.oldResidency} to ${residency} · ${change.term} ${change.academicYear}` }) })
       const selectedIds = new Set(ids)
       const changeById = new Map(changes.map(change => [change.learner.id, change]))
       data.admissions = data.admissions.map(learner => {
@@ -1706,9 +1720,9 @@ const server = createServer(async (request, response) => {
         const placement = learner.placement ? { ...learner.placement, feePlanAmount:change.newAmount, feePlanResidency:residency, feePlanAssignedAt:updatedAt } : learner.placement
         return { ...learner, residency, placement, residencyUpdatedAt: updatedAt, residencyUpdatedBy: request.account.name, updatedAt }
       })
-      changes.forEach(change => addAccountAudit(data, 'Learner category and fee plan changed', request.account, `${change.learner.learnerName} · ${change.oldResidency} ${money(change.oldAmount)} → ${residency} ${money(change.newAmount)} · ${change.term} ${change.academicYear}`))
+      changes.forEach(change => addAccountAudit(data, 'Learner category and fee plan changed', request.account, `${change.learner.learnerName} · ${change.oldResidency} ${money(change.oldAmount)} → ${residency} ${money(change.newAmount)} · ${change.term} ${change.academicYear}${change.importedBalanceAdjustment?` · imported balance ${money(change.importedBalanceAdjustment.before)} → ${money(change.importedBalanceAdjustment.after)}`:''}`))
       await saveData(data)
-      return send(response, 200, { updated: ids.length, residency, updatedAt, changes:changes.map(change => ({ admissionId:change.learner.id, learnerName:change.learner.learnerName, oldResidency:change.oldResidency, newResidency:residency, oldFeePlanAmount:change.oldAmount, newFeePlanAmount:change.newAmount, academicYear:change.academicYear, term:change.term })), message:ids.length===1?`${changes[0].learner.learnerName}: ${changes[0].oldResidency} ${money(changes[0].oldAmount)} changed to ${residency} ${money(changes[0].newAmount)}.`:`${ids.length} learners changed to ${residency}; their grade fee plans and balances were updated automatically.` })
+      return send(response, 200, { updated: ids.length, residency, updatedAt, changes:changes.map(change => ({ admissionId:change.learner.id, learnerName:change.learner.learnerName, oldResidency:change.oldResidency, newResidency:residency, oldFeePlanAmount:change.oldAmount, newFeePlanAmount:change.newAmount, academicYear:change.academicYear, term:change.term, importedBalanceAdjustment:change.importedBalanceAdjustment })), message:ids.length===1?`${changes[0].learner.learnerName}: ${changes[0].oldResidency} ${money(changes[0].oldAmount)} changed to ${residency} ${money(changes[0].newAmount)}.${changes[0].importedBalanceAdjustment?` Balance changed from ${money(changes[0].importedBalanceAdjustment.before)} to ${money(changes[0].importedBalanceAdjustment.after)}.`:''}`:`${ids.length} learners changed to ${residency}; their grade fee plans and balances were updated automatically.` })
     }
     if (request.method === 'GET' && /^\/api\/secretary\/learner-records\/[^/]+\/pdf$/.test(url.pathname)) {
       const admissionId = decodeURIComponent(url.pathname.split('/')[4])
@@ -3309,6 +3323,7 @@ const server = createServer(async (request, response) => {
         feePlanChange = { oldResidency:existing.residency || 'Day scholar', newResidency:nextResidency, oldAmount:Number(existing.placement?.feePlanAmount ?? currentFeePlanAmount(data,existing) ?? 0), newAmount:Number(plan.amount), academicYear, term }
       }
       const updatedAt = new Date().toISOString()
+      if (feePlanChange) feePlanChange.importedBalanceAdjustment = adjustLatestImportedBalance(data, existing.id, feePlanChange.newAmount - feePlanChange.oldAmount, { updatedAt, updatedBy:request.account.name, note:`${feePlanChange.oldResidency} to ${feePlanChange.newResidency} · ${feePlanChange.term} ${feePlanChange.academicYear}` })
       const updated = {
         ...existing,
         admissionNumber: requestedAdmissionNumber || existing.admissionNumber,
@@ -3327,7 +3342,7 @@ const server = createServer(async (request, response) => {
       }
       if (!updated.learnerName || !updated.grade || !updated.guardianName || !updated.guardianPhone) return send(response, 400, { error: 'Learner name, applying grade, and at least one parent or guardian contact are required.' })
       data.admissions = data.admissions.map(application => application.id === id ? updated : application)
-      if (feePlanChange) addAccountAudit(data, 'Learner category and fee plan changed', request.account, `${updated.learnerName} · ${feePlanChange.oldResidency} ${money(feePlanChange.oldAmount)} → ${feePlanChange.newResidency} ${money(feePlanChange.newAmount)} · ${feePlanChange.term} ${feePlanChange.academicYear}`)
+      if (feePlanChange) addAccountAudit(data, 'Learner category and fee plan changed', request.account, `${updated.learnerName} · ${feePlanChange.oldResidency} ${money(feePlanChange.oldAmount)} → ${feePlanChange.newResidency} ${money(feePlanChange.newAmount)} · ${feePlanChange.term} ${feePlanChange.academicYear}${feePlanChange.importedBalanceAdjustment?` · imported balance ${money(feePlanChange.importedBalanceAdjustment.before)} → ${money(feePlanChange.importedBalanceAdjustment.after)}`:''}`)
       await saveData(data)
       return send(response, 200, { ...updated, finance:currentFeeSummary(data,updated), feePlanChange })
     }
