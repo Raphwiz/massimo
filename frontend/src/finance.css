@@ -20,6 +20,9 @@
 .manual-payment-panel>.panel-heading span{font-size:0}.manual-payment-panel>.panel-heading span::after{content:'Any balance above the learner\2019s current fee plan is arrears and is cleared first.';font-size:12px}.vote-head-allocation>header span{font-size:0}.vote-head-allocation>header span::after{content:'The fee balance is allocated automatically. Any amount above the balance is retained as learner credit for the next fee period.';font-size:12px}
 .vote-head-admin-hero>div>p:last-child{font-size:0}.vote-head-admin-hero>div>p:last-child::after{content:'Configure the receipt allocation rows. Arrears are calculated from each learner\2019s current fee plan.';font-size:12px}.vote-head-admin aside strong:first-of-type+span{font-size:0}.vote-head-admin aside strong:first-of-type+span::after{content:'The part of a learner\2019s balance above the applicable fee plan is arrears and receives payment first.';font-size:12px}
 .manual-payment-learner small{font-size:0}.manual-payment-learner small::after{content:'Current balance';font-size:11px}
+.manual-payment-office .parent-toast.payment-warning,.finance-page .parent-toast.payment-warning{top:24px;bottom:auto;max-width:min(540px,calc(100vw - 32px));border:1px solid #d59600;background:linear-gradient(135deg,#8b5700,#b87900);color:#fff8e6;font-size:13px;font-weight:700;box-shadow:0 14px 34px rgba(116,72,0,.32)}
+.manual-payment-office .parent-toast.payment-warning svg,.finance-page .parent-toast.payment-warning svg{color:#ffe08a}
+@media(max-width:720px){.manual-payment-office .parent-toast.payment-warning,.finance-page .parent-toast.payment-warning{top:16px;right:16px;bottom:auto}}
 
 /* Keep the late-entry controls readable instead of squeezing six fields into one row. */
 .vote-head-payment-form{grid-template-columns:repeat(4,minmax(0,1fr));align-items:start}
