@@ -283,7 +283,7 @@ function routeRoles(method, path) {
   if (path === '/api/finance/learners' || path === '/api/finance/receipts' || path === '/api/finance/sponsorship-settings' || /^\/api\/finance\/receipts\/[^/]+\/pdf$/.test(path)) return ['bursar', 'secretary']
   if (path === '/api/secretary/fee-lookup') return ['secretary']
   if (path === '/api/secretary/boarders/pdf') return ['secretary']
-  if (path === '/api/secretary/learner-records' || path === '/api/secretary/learner-records/residency' || /^\/api\/secretary\/learner-records\/[^/]+\/pdf$/.test(path)) return ['secretary']
+  if (path === '/api/secretary/learner-records' || path === '/api/secretary/learner-records/residency' || path === '/api/secretary/learner-records/balance-components' || /^\/api\/secretary\/learner-records\/[^/]+\/pdf$/.test(path)) return ['secretary']
   if (path === '/api/finance/audit') return ['system-admin']
   if (path.startsWith('/api/finance/')) return ['bursar']
   if (path === '/api/parent/learners' || path === '/api/parent/payment-reports') return ['parent']
@@ -796,7 +796,7 @@ function currentFeeSummary(data, application) {
     const totalPaid = data.receipts.filter(receipt => receipt.admissionId === application.id && (!importedAt || String(receipt.issuedAt || '') >= importedAt)).reduce((total, receipt) => total + Number(receipt.amount || 0), 0)
     const grossFeeDue = Math.max(0, Number(balanceImport.balance || 0))
     const feeDue = Math.max(0, grossFeeDue - sponsorshipAmount)
-    return { feeDue, grossFeeDue, currentPlanAmount, sponsorshipAmount, bursaryAmount: sponsorshipAmount, totalPaid, balance: Math.max(0, feeDue - totalPaid), creditBalance: Math.max(0, totalPaid - feeDue), term: 'Imported school balance', importedBalance: true, importedAt }
+    return { feeDue, grossFeeDue, currentPlanAmount, sponsorshipAmount, bursaryAmount: sponsorshipAmount, totalPaid, balance: Math.max(0, feeDue - totalPaid), creditBalance: Math.max(0, totalPaid - feeDue), broughtForwardBalance:Number(balanceImport.broughtForwardBalance || 0), currentFeeComponent:Number(balanceImport.categoryFeePlanAmount || 0), balanceComponentsRecorded:Object.hasOwn(balanceImport,'broughtForwardBalance'), term: 'Imported school balance', importedBalance: true, importedAt }
   }
   if (!placement?.academicYear || !placement?.term) return { feeDue: null, grossFeeDue: null, currentPlanAmount, sponsorshipAmount, bursaryAmount: sponsorshipAmount, totalPaid: 0, balance: null, term: null }
   const residency = application.residency || 'Day scholar'
@@ -1702,6 +1702,7 @@ const server = createServer(async (request, response) => {
       const input = await body(request)
       const residency = learnerResidencies.has(text(input.residency, 20)) ? text(input.residency, 20) : ''
       const ids = Array.isArray(input.admissionIds) ? [...new Set(input.admissionIds.map(value => text(value, 100)).filter(Boolean))] : []
+      const broughtForwardBalances = input.broughtForwardBalances && typeof input.broughtForwardBalances === 'object' ? input.broughtForwardBalances : {}
       if (!residency || !ids.length || ids.length > 1000) return send(response, 400, { error: 'Select one or more learners and a valid learner category.' })
       const selected = data.admissions.filter(learner => ids.includes(learner.id))
       if (selected.length !== ids.length) return send(response, 400, { error: 'One or more selected learners could not be found.' })
@@ -1712,6 +1713,15 @@ const server = createServer(async (request, response) => {
       })
       const missing = changes.filter(change => change.missing)
       if (missing.length) return send(response, 400, { error: `Set the ${missing[0].term} ${missing[0].academicYear} ${residency} fee plan for ${[...new Set(missing.map(change => change.learner.grade))].join(', ')} before changing the learner category.` })
+      const missingBalanceComponents = changes.filter(change => {
+        const imported = (data.feeBalanceImports || []).filter(item => item.admissionId === change.learner.id && Number.isFinite(Number(item.balance))).sort((a,b)=>String(b.importedAt || '').localeCompare(String(a.importedAt || '')))[0]
+        if (!imported || Number.isFinite(Number(imported.broughtForwardBalance))) return false
+        const provided = Number(broughtForwardBalances[change.learner.id])
+        if (!Number.isFinite(provided) || provided < 0) return true
+        imported.broughtForwardBalance = Math.round(provided * 100) / 100
+        return false
+      })
+      if (missingBalanceComponents.length) return send(response, 400, { error:`Enter the brought-forward balance for ${missingBalanceComponents.map(change=>change.learner.learnerName).join(', ')} before changing category. Historical arrears must remain separate from the current fee plan.` })
       const updatedAt = new Date().toISOString()
       changes.forEach(change => { change.importedBalanceAdjustment = replaceLatestImportedBalanceFeePlan(data, change.learner.id, change.newAmount, { updatedAt, updatedBy:request.account.name, note:`${change.oldResidency} to ${residency} · ${change.term} ${change.academicYear}` }) })
       const selectedIds = new Set(ids)
@@ -1725,6 +1735,28 @@ const server = createServer(async (request, response) => {
       changes.forEach(change => addAccountAudit(data, 'Learner category and fee plan changed', request.account, `${change.learner.learnerName} · ${change.oldResidency} ${money(change.oldAmount)} → ${residency} ${money(change.newAmount)} · ${change.term} ${change.academicYear}${change.importedBalanceAdjustment?` · imported balance ${money(change.importedBalanceAdjustment.before)} → ${money(change.importedBalanceAdjustment.after)}`:''}`))
       await saveData(data)
       return send(response, 200, { updated: ids.length, residency, updatedAt, changes:changes.map(change => ({ admissionId:change.learner.id, learnerName:change.learner.learnerName, oldResidency:change.oldResidency, newResidency:residency, oldFeePlanAmount:change.oldAmount, newFeePlanAmount:change.newAmount, academicYear:change.academicYear, term:change.term, importedBalanceAdjustment:change.importedBalanceAdjustment })), message:ids.length===1?`${changes[0].learner.learnerName}: ${changes[0].oldResidency} ${money(changes[0].oldAmount)} changed to ${residency} ${money(changes[0].newAmount)}.${changes[0].importedBalanceAdjustment?` Balance changed from ${money(changes[0].importedBalanceAdjustment.before)} to ${money(changes[0].importedBalanceAdjustment.after)}.`:''}`:`${ids.length} learners changed to ${residency}; their grade fee plans and balances were updated automatically.` })
+    }
+    if (request.method === 'POST' && url.pathname === '/api/secretary/learner-records/balance-components') {
+      const input = await body(request)
+      const admissionId = text(input.admissionId, 100)
+      const broughtForwardBalance = Number(input.broughtForwardBalance)
+      const learner = data.admissions.find(item => item.id === admissionId)
+      if (!learner) return send(response, 404, { error:'Learner record not found.' })
+      if (!Number.isFinite(broughtForwardBalance) || broughtForwardBalance < 0) return send(response, 400, { error:'Enter a valid brought-forward balance of zero or more.' })
+      const imported = (data.feeBalanceImports || []).filter(item => item.admissionId === admissionId && Number.isFinite(Number(item.balance))).sort((a,b)=>String(b.importedAt || '').localeCompare(String(a.importedAt || '')))[0]
+      if (!imported) return send(response, 400, { error:'This learner does not have an imported legacy balance to split.' })
+      const feePlanAmount = currentFeePlanAmount(data, learner)
+      if (!Number.isFinite(Number(feePlanAmount))) return send(response, 400, { error:'Set the learner’s current fee plan before splitting the imported balance.' })
+      const before = Number(imported.balance)
+      const updatedAt = new Date().toISOString()
+      imported.broughtForwardBalance = Math.round(broughtForwardBalance * 100) / 100
+      imported.categoryFeePlanAmount = Number(feePlanAmount)
+      imported.balance = Math.round((imported.broughtForwardBalance + imported.categoryFeePlanAmount) * 100) / 100
+      imported.balanceComponentsUpdatedAt = updatedAt
+      imported.balanceComponentsUpdatedBy = request.account.name
+      addAccountAudit(data, 'Legacy balance components recorded', request.account, `${learner.learnerName} · brought forward ${money(imported.broughtForwardBalance)} + current ${learner.residency || 'Day scholar'} plan ${money(imported.categoryFeePlanAmount)} = ${money(imported.balance)} · previous imported total ${money(before)}`)
+      await saveData(data)
+      return send(response, 200, { admissionId, learnerName:learner.learnerName, previousImportedBalance:before, broughtForwardBalance:imported.broughtForwardBalance, currentFeePlanAmount:imported.categoryFeePlanAmount, totalBalance:imported.balance, finance:currentFeeSummary(data,learner), updatedAt, message:`${learner.learnerName}: brought forward ${money(imported.broughtForwardBalance)} + current fee plan ${money(imported.categoryFeePlanAmount)} = ${money(imported.balance)}.` })
     }
     if (request.method === 'GET' && /^\/api\/secretary\/learner-records\/[^/]+\/pdf$/.test(url.pathname)) {
       const admissionId = decodeURIComponent(url.pathname.split('/')[4])
@@ -3325,7 +3357,11 @@ const server = createServer(async (request, response) => {
         feePlanChange = { oldResidency:existing.residency || 'Day scholar', newResidency:nextResidency, oldAmount:Number(existing.placement?.feePlanAmount ?? currentFeePlanAmount(data,existing) ?? 0), newAmount:Number(plan.amount), academicYear, term }
       }
       const updatedAt = new Date().toISOString()
-      if (feePlanChange) feePlanChange.importedBalanceAdjustment = replaceLatestImportedBalanceFeePlan(data, existing.id, feePlanChange.newAmount, { updatedAt, updatedBy:request.account.name, note:`${feePlanChange.oldResidency} to ${feePlanChange.newResidency} · ${feePlanChange.term} ${feePlanChange.academicYear}` })
+      if (feePlanChange) {
+        const imported = (data.feeBalanceImports || []).filter(item => item.admissionId === existing.id && Number.isFinite(Number(item.balance))).sort((a,b)=>String(b.importedAt || '').localeCompare(String(a.importedAt || '')))[0]
+        if (imported && !Number.isFinite(Number(imported.broughtForwardBalance))) return send(response, 400, { error:'This learner has a legacy imported balance. Use Boarding Update to enter the brought-forward amount before changing category.' })
+        feePlanChange.importedBalanceAdjustment = replaceLatestImportedBalanceFeePlan(data, existing.id, feePlanChange.newAmount, { updatedAt, updatedBy:request.account.name, note:`${feePlanChange.oldResidency} to ${feePlanChange.newResidency} · ${feePlanChange.term} ${feePlanChange.academicYear}` })
+      }
       const updated = {
         ...existing,
         admissionNumber: requestedAdmissionNumber || existing.admissionNumber,

@@ -43,6 +43,7 @@ import { activatePortalAccount, attendanceWorkbookUrl, boarderRegisterPdfUrl, ch
 
 import { decideLeaveRequest, getHeadteacherAcademics, getHeadteacherLearners, getLeaveRequests } from './api'
 import { createAdmissionInterview, getAdmissionInterviews, updateAdmissionInterview } from './api'
+import { updateLearnerBalanceComponents } from './api'
 import { touchPortalSession } from './api'
 import { getSystemLogs } from './api'
 import { getSystemBackupStatus, systemBackupDownloadUrl } from './api'
@@ -1944,7 +1945,22 @@ function ResidencyBatchUpdatePage(){
   const needle=query.trim().toLowerCase(); const shown=learners.filter(learner=>(filter==='All'||(learner.residency||'Day scholar')===filter)&&(!printGrade||filter!=='Boarder'||learner.grade===printGrade)&&(!needle||[learner.learnerName,learner.admissionNumber,learner.grade].some(value=>String(value||'').toLowerCase().includes(needle))))
   const toggle=id=>setSelectedIds(ids=>ids.includes(id)?ids.filter(item=>item!==id):[...ids,id])
   const selectShown=()=>setSelectedIds(ids=>[...new Set([...ids,...shown.map(item=>item.id)])])
-  const update=async residency=>{if(!selectedIds.length)return;const label=residency==='Boarder'?'Boarders':'Day scholars';if(!window.confirm(`Mark ${selectedIds.length} selected learner${selectedIds.length===1?'':'s'} as ${label}? Their matching grade fee plans and balances will update automatically.`))return;setSaving(true);try{const result=await updateLearnerResidencyBatch({admissionIds:selectedIds,residency});setStatus(result.message||`${result.updated} learner${result.updated===1?'':'s'} updated as ${label}.`);setSelectedIds([]);load()}catch(error){setStatus(error.message)}finally{setSaving(false)}}
+  const update=async residency=>{
+    if(!selectedIds.length)return
+    const label=residency==='Boarder'?'Boarders':'Day scholars'
+    const selected=learners.filter(learner=>selectedIds.includes(learner.id))
+    const broughtForwardBalances={}
+    for(const learner of selected.filter(item=>item.finance?.importedBalance&&!item.finance?.balanceComponentsRecorded)){
+      const answer=window.prompt(`${learner.learnerName} has a legacy imported balance of KES ${Number(learner.finance?.balance||0).toLocaleString('en-KE')}. Enter only the brought-forward arrears to preserve; the current ${residency} fee plan will be added automatically.`,'0')
+      if(answer===null)return
+      const value=Number(answer)
+      if(!Number.isFinite(value)||value<0){setStatus(`Enter a valid brought-forward balance for ${learner.learnerName}.`);return}
+      broughtForwardBalances[learner.id]=value
+    }
+    if(!window.confirm(`Mark ${selectedIds.length} selected learner${selectedIds.length===1?'':'s'} as ${label}? Their matching grade fee plans and balances will update automatically.`))return
+    setSaving(true)
+    try{const result=await updateLearnerResidencyBatch({admissionIds:selectedIds,residency,broughtForwardBalances});setStatus(result.message||`${result.updated} learner${result.updated===1?'':'s'} updated as ${label}.`);setSelectedIds([]);load()}catch(error){setStatus(error.message)}finally{setSaving(false)}
+  }
   const grades=['Baby Class','PP1','PP2',...Array.from({length:9},(_,index)=>`Grade ${index+1}`)]
   const boarderCount=learners.filter(learner=>(learner.residency||'Day scholar')==='Boarder'&&(!printGrade||learner.grade===printGrade)).length
   const printBoarders=()=>{const previewWindow=window.open(boarderRegisterPdfUrl(printGrade),'_blank');if(!previewWindow)return setStatus('Your browser blocked the boarding register. Allow pop-ups for this site, then try again.');setStatus('Opening the print-ready boarding register in a new tab. Use its print icon, or press Ctrl+P.')}
