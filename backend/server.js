@@ -757,6 +757,14 @@ function feePlanForPlacement(data, application, schoolClass, term) {
   return data.feeStructures.find(item=>item.grade===schoolClass.grade&&(item.residency||'Day scholar')===residency&&item.academicYear===schoolClass.academicYear&&item.term===term)
 }
 
+function feePlanForLearnerCategory(data, application, residency, grade = application.grade) {
+  const activePeriod = academicPeriodForClient(data)
+  const academicYear = application.placement?.academicYear || activePeriod.academicYear
+  const term = application.placement?.term || activePeriod.term
+  const plan = data.feeStructures.find(item => item.grade === grade && (item.residency || 'Day scholar') === residency && item.academicYear === academicYear && item.term === term)
+  return { plan, academicYear, term }
+}
+
 function currentFeeSummary(data, application) {
   if (application.exit?.status === 'Exited' && Number.isFinite(Number(application.exit.balanceAtExit))) {
     const totalPaid = data.receipts.filter(receipt => receipt.admissionId === application.id).reduce((total, receipt) => total + Number(receipt.amount || 0), 0)
@@ -1682,11 +1690,25 @@ const server = createServer(async (request, response) => {
       if (!residency || !ids.length || ids.length > 1000) return send(response, 400, { error: 'Select one or more learners and a valid learner category.' })
       const selected = data.admissions.filter(learner => ids.includes(learner.id))
       if (selected.length !== ids.length) return send(response, 400, { error: 'One or more selected learners could not be found.' })
+      const changes = selected.map(learner => {
+        const { plan, academicYear, term } = feePlanForLearnerCategory(data, learner, residency)
+        if (!plan) return { learner, missing:true, academicYear, term }
+        return { learner, plan, academicYear, term, oldResidency:learner.residency || 'Day scholar', oldAmount:Number(learner.placement?.feePlanAmount ?? currentFeePlanAmount(data, learner) ?? 0), newAmount:Number(plan.amount) }
+      })
+      const missing = changes.filter(change => change.missing)
+      if (missing.length) return send(response, 400, { error: `Set the ${missing[0].term} ${missing[0].academicYear} ${residency} fee plan for ${[...new Set(missing.map(change => change.learner.grade))].join(', ')} before changing the learner category.` })
       const updatedAt = new Date().toISOString()
       const selectedIds = new Set(ids)
-      data.admissions = data.admissions.map(learner => selectedIds.has(learner.id) ? { ...learner, residency, residencyUpdatedAt: updatedAt, residencyUpdatedBy: request.account.name, updatedAt } : learner)
+      const changeById = new Map(changes.map(change => [change.learner.id, change]))
+      data.admissions = data.admissions.map(learner => {
+        if (!selectedIds.has(learner.id)) return learner
+        const change = changeById.get(learner.id)
+        const placement = learner.placement ? { ...learner.placement, feePlanAmount:change.newAmount, feePlanResidency:residency, feePlanAssignedAt:updatedAt } : learner.placement
+        return { ...learner, residency, placement, residencyUpdatedAt: updatedAt, residencyUpdatedBy: request.account.name, updatedAt }
+      })
+      changes.forEach(change => addAccountAudit(data, 'Learner category and fee plan changed', request.account, `${change.learner.learnerName} · ${change.oldResidency} ${money(change.oldAmount)} → ${residency} ${money(change.newAmount)} · ${change.term} ${change.academicYear}`))
       await saveData(data)
-      return send(response, 200, { updated: ids.length, residency, updatedAt })
+      return send(response, 200, { updated: ids.length, residency, updatedAt, changes:changes.map(change => ({ admissionId:change.learner.id, learnerName:change.learner.learnerName, oldResidency:change.oldResidency, newResidency:residency, oldFeePlanAmount:change.oldAmount, newFeePlanAmount:change.newAmount, academicYear:change.academicYear, term:change.term })), message:ids.length===1?`${changes[0].learner.learnerName}: ${changes[0].oldResidency} ${money(changes[0].oldAmount)} changed to ${residency} ${money(changes[0].newAmount)}.`:`${ids.length} learners changed to ${residency}; their grade fee plans and balances were updated automatically.` })
     }
     if (request.method === 'GET' && /^\/api\/secretary\/learner-records\/[^/]+\/pdf$/.test(url.pathname)) {
       const admissionId = decodeURIComponent(url.pathname.split('/')[4])
@@ -3278,12 +3300,22 @@ const server = createServer(async (request, response) => {
       const savedFather = existing.fatherName || existing.guardians?.find(item => /father/i.test(item.relationship || '')) || {}, savedMother = existing.motherName || existing.guardians?.find(item => /mother/i.test(item.relationship || '')) || {}
       const fatherName = text(Object.hasOwn(input, 'fatherName') ? input.fatherName : (typeof savedFather === 'string' ? savedFather : savedFather.name), 100), fatherPhone = text(Object.hasOwn(input, 'fatherPhone') ? input.fatherPhone : (typeof savedFather === 'string' ? '' : savedFather.phone), 20), motherName = text(Object.hasOwn(input, 'motherName') ? input.motherName : (typeof savedMother === 'string' ? savedMother : savedMother.name), 100), motherPhone = text(Object.hasOwn(input, 'motherPhone') ? input.motherPhone : (typeof savedMother === 'string' ? '' : savedMother.phone), 20)
       const primaryName = motherName || fatherName, primaryPhone = motherPhone || fatherPhone, primaryRelationship = motherName ? 'Mother / guardian' : 'Father / guardian'
+      const nextGrade = text(input.grade, 20), nextResidency = learnerResidencies.has(text(input.residency, 20)) ? text(input.residency, 20) : (existing.residency || 'Day scholar')
+      const feeCategoryChanged = nextGrade !== existing.grade || nextResidency !== (existing.residency || 'Day scholar')
+      let feePlanChange = null
+      if (feeCategoryChanged) {
+        const { plan, academicYear, term } = feePlanForLearnerCategory(data, existing, nextResidency, nextGrade)
+        if (!plan) return send(response, 400, { error: `Set the ${term} ${academicYear} fee plan for ${nextGrade} ${nextResidency} before changing this learner’s grade or category.` })
+        feePlanChange = { oldResidency:existing.residency || 'Day scholar', newResidency:nextResidency, oldAmount:Number(existing.placement?.feePlanAmount ?? currentFeePlanAmount(data,existing) ?? 0), newAmount:Number(plan.amount), academicYear, term }
+      }
+      const updatedAt = new Date().toISOString()
       const updated = {
         ...existing,
         admissionNumber: requestedAdmissionNumber || existing.admissionNumber,
         admissionNumberVerified: requestedAdmissionNumber && requestedAdmissionNumber !== existing.admissionNumber ? true : Boolean(existing.admissionNumberVerified),
         learnerName: text(input.learnerName, 100),
-        grade: text(input.grade, 20), residency: learnerResidencies.has(text(input.residency, 20)) ? text(input.residency, 20) : (existing.residency || 'Day scholar'),
+        grade: nextGrade, residency: nextResidency,
+        placement: feePlanChange && existing.placement ? { ...existing.placement, feePlanAmount:feePlanChange.newAmount, feePlanResidency:nextResidency, feePlanAssignedAt:updatedAt } : existing.placement,
         fatherName, fatherPhone, motherName, motherPhone,
         guardianName: primaryName,
         guardianPhone: primaryPhone,
@@ -3291,12 +3323,13 @@ const server = createServer(async (request, response) => {
         guardians: [{ name: fatherName, phone: fatherPhone, relationship: 'Father' }, { name: motherName, phone: motherPhone, relationship: 'Mother / guardian' }].filter(item => item.name || item.phone),
         medicalNotes: text(input.medicalNotes, 500),
         birthCertificateProvided: Boolean(input.birthCertificateProvided),
-        updatedAt: new Date().toISOString()
+        updatedAt
       }
       if (!updated.learnerName || !updated.grade || !updated.guardianName || !updated.guardianPhone) return send(response, 400, { error: 'Learner name, applying grade, and at least one parent or guardian contact are required.' })
       data.admissions = data.admissions.map(application => application.id === id ? updated : application)
+      if (feePlanChange) addAccountAudit(data, 'Learner category and fee plan changed', request.account, `${updated.learnerName} · ${feePlanChange.oldResidency} ${money(feePlanChange.oldAmount)} → ${feePlanChange.newResidency} ${money(feePlanChange.newAmount)} · ${feePlanChange.term} ${feePlanChange.academicYear}`)
       await saveData(data)
-      return send(response, 200, updated)
+      return send(response, 200, { ...updated, finance:currentFeeSummary(data,updated), feePlanChange })
     }
 
     if (request.method === 'PUT' && url.pathname.startsWith('/api/notices/')) {
