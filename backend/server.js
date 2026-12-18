@@ -765,17 +765,19 @@ function feePlanForLearnerCategory(data, application, residency, grade = applica
   return { plan, academicYear, term }
 }
 
-function adjustLatestImportedBalance(data, admissionId, feeDifference, details = {}) {
-  if (!Number.isFinite(Number(feeDifference)) || Math.abs(Number(feeDifference)) < 0.001) return null
+function replaceLatestImportedBalanceFeePlan(data, admissionId, newFeePlanAmount, details = {}) {
+  if (!Number.isFinite(Number(newFeePlanAmount)) || Number(newFeePlanAmount) < 0) return null
   const imported = (data.feeBalanceImports || []).filter(item => item.admissionId === admissionId && Number.isFinite(Number(item.balance))).sort((a,b)=>String(b.importedAt || '').localeCompare(String(a.importedAt || '')))[0]
   if (!imported) return null
   const before = Number(imported.balance)
-  imported.balance = Math.max(0, Math.round((before + Number(feeDifference)) * 100) / 100)
-  imported.categoryFeeAdjustment = Number(feeDifference)
+  const broughtForwardBalance = Math.max(0, Number(imported.broughtForwardBalance || 0))
+  imported.balance = Math.max(0, Math.round((broughtForwardBalance + Number(newFeePlanAmount)) * 100) / 100)
+  imported.categoryFeeAdjustment = Math.round((imported.balance - before) * 100) / 100
+  imported.categoryFeePlanAmount = Number(newFeePlanAmount)
   imported.categoryFeeAdjustedAt = details.updatedAt || new Date().toISOString()
   imported.categoryFeeAdjustedBy = details.updatedBy || 'School office'
   imported.categoryFeeAdjustmentNote = details.note || ''
-  return { before, after:imported.balance, difference:Number(feeDifference), importId:imported.id }
+  return { before, after:imported.balance, difference:imported.categoryFeeAdjustment, broughtForwardBalance, feePlanAmount:Number(newFeePlanAmount), importId:imported.id }
 }
 
 function currentFeeSummary(data, application) {
@@ -1711,7 +1713,7 @@ const server = createServer(async (request, response) => {
       const missing = changes.filter(change => change.missing)
       if (missing.length) return send(response, 400, { error: `Set the ${missing[0].term} ${missing[0].academicYear} ${residency} fee plan for ${[...new Set(missing.map(change => change.learner.grade))].join(', ')} before changing the learner category.` })
       const updatedAt = new Date().toISOString()
-      changes.forEach(change => { change.importedBalanceAdjustment = adjustLatestImportedBalance(data, change.learner.id, change.newAmount - change.oldAmount, { updatedAt, updatedBy:request.account.name, note:`${change.oldResidency} to ${residency} · ${change.term} ${change.academicYear}` }) })
+      changes.forEach(change => { change.importedBalanceAdjustment = replaceLatestImportedBalanceFeePlan(data, change.learner.id, change.newAmount, { updatedAt, updatedBy:request.account.name, note:`${change.oldResidency} to ${residency} · ${change.term} ${change.academicYear}` }) })
       const selectedIds = new Set(ids)
       const changeById = new Map(changes.map(change => [change.learner.id, change]))
       data.admissions = data.admissions.map(learner => {
@@ -3323,7 +3325,7 @@ const server = createServer(async (request, response) => {
         feePlanChange = { oldResidency:existing.residency || 'Day scholar', newResidency:nextResidency, oldAmount:Number(existing.placement?.feePlanAmount ?? currentFeePlanAmount(data,existing) ?? 0), newAmount:Number(plan.amount), academicYear, term }
       }
       const updatedAt = new Date().toISOString()
-      if (feePlanChange) feePlanChange.importedBalanceAdjustment = adjustLatestImportedBalance(data, existing.id, feePlanChange.newAmount - feePlanChange.oldAmount, { updatedAt, updatedBy:request.account.name, note:`${feePlanChange.oldResidency} to ${feePlanChange.newResidency} · ${feePlanChange.term} ${feePlanChange.academicYear}` })
+      if (feePlanChange) feePlanChange.importedBalanceAdjustment = replaceLatestImportedBalanceFeePlan(data, existing.id, feePlanChange.newAmount, { updatedAt, updatedBy:request.account.name, note:`${feePlanChange.oldResidency} to ${feePlanChange.newResidency} · ${feePlanChange.term} ${feePlanChange.academicYear}` })
       const updated = {
         ...existing,
         admissionNumber: requestedAdmissionNumber || existing.admissionNumber,
